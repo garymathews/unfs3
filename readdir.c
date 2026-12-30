@@ -11,6 +11,7 @@
 #include <sys/stat.h>
 #include <rpc/rpc.h>
 #include <dirent.h>
+#include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -57,6 +58,50 @@
 
 
 /*
+ * Keep the lookahead entry on its original stream. A retry or a different
+ * offset can always reconstruct the position from the ordinal cookie.
+ */
+struct dir_cursor {
+    backend_dirstream *stream;
+    struct dirent *next;
+    cookie3 position;
+    backend_statstruct dir;
+};
+
+static struct dir_cursor cursor;
+
+static int resume_dir(const char *path, cookie3 position)
+{
+    if (!cursor.stream || !position || cursor.position != position ||
+        cursor.dir.st_dev != st_cache.st_dev ||
+        cursor.dir.st_ino != st_cache.st_ino ||
+        cursor.dir.st_mtime != st_cache.st_mtime ||
+        cursor.dir.st_ctime != st_cache.st_ctime)
+        return FALSE;
+
+#if defined(__linux__) && !defined(AFS_SUPPORT)
+    if (cursor.dir.st_mtim.tv_nsec != st_cache.st_mtim.tv_nsec ||
+        cursor.dir.st_ctim.tv_nsec != st_cache.st_ctim.tv_nsec)
+        return FALSE;
+    return faccessat(AT_FDCWD, path, R_OK, AT_EACCESS) == 0;
+#elif defined(__APPLE__) && !defined(AFS_SUPPORT)
+    return opt_singleuser &&
+           cursor.dir.st_mtimespec.tv_nsec == st_cache.st_mtimespec.tv_nsec &&
+           cursor.dir.st_ctimespec.tv_nsec == st_cache.st_ctimespec.tv_nsec;
+#else
+    (void) path;
+    return FALSE;
+#endif
+}
+
+static void close_dir(void)
+{
+    if (cursor.stream)
+        backend_closedir(cursor.stream);
+    cursor.stream = NULL;
+}
+
+/*
  * perform a READDIR operation
  *
  * fh_decomp must be called directly before to fill the stat cache
@@ -70,7 +115,6 @@ READDIR3res read_dir(const char *path, cookie3 cookie, cookieverf3 verf,
     static entry3 entry[MAX_ENTRIES];
     backend_statstruct buf;
     int res;
-    backend_dirstream *search;
     struct dirent *this;
     count3 i, real_count;
     static char obj[NFS_MAXPATHLEN * MAX_ENTRIES];
@@ -110,30 +154,28 @@ READDIR3res read_dir(const char *path, cookie3 cookie, cookieverf3 verf,
        in the cookieverifier field." */
     memset(verf, 0, NFS3_COOKIEVERFSIZE);
 
-    search = backend_opendir(path);
-    if (!search) {
-        if ((exports_opts & OPT_REMOVABLE) && (export_point(path))) {
-            /* Removable media export point; probably no media inserted.
-               Return empty directory. */
-            memset(resok.cookieverf, 0, NFS3_COOKIEVERFSIZE);
-            resok.reply.entries = NULL;
-            resok.reply.eof = TRUE;
-            result.status = NFS3_OK;
-            result.READDIR3res_u.resok = resok;
+    if (!resume_dir(path, cookie)) {
+        close_dir();
+        cursor.stream = backend_opendir(path);
+        if (!cursor.stream) {
+            if ((exports_opts & OPT_REMOVABLE) && export_point(path)) {
+                /* No media inserted. */
+                memset(&result, 0, sizeof(result));
+                result.READDIR3res_u.resok.reply.eof = TRUE;
+            } else
+                result.status = readdir_err();
             return result;
-        } else {
-            result.status = readdir_err();
-            return result;
+        }
+        cursor.dir = st_cache;
+        cursor.position = 0;
+        cursor.next = backend_readdir(cursor.stream);
+        while (cursor.next && cursor.position < cookie) {
+            cursor.next = backend_readdir(cursor.stream);
+            cursor.position++;
         }
     }
 
-    this = backend_readdir(search);
-    /* We cannot use telldir()/seekdir(), since the value from telldir() is
-       not valid after closedir(). */
-    for (i = 0; i < cookie; i++)
-        if (this)
-            this = backend_readdir(search);
-
+    this = cursor.next;
     i = 0;
     entry[0].name = NULL;
     while (this && real_count < count && i < MAX_ENTRIES) {
@@ -150,7 +192,7 @@ READDIR3res read_dir(const char *path, cookie3 cookie, cookieverf3 verf,
             res = backend_lstat(scratch, &buf);
             if (res == -1) {
                 result.status = readdir_err();
-                backend_closedir(search);
+                close_dir();
                 return result;
             }
 
@@ -176,17 +218,20 @@ READDIR3res read_dir(const char *path, cookie3 cookie, cookieverf3 verf,
                 entry[i - 1].nextentry = NULL;
             else {
                 /* advance to next entry */
-                this = backend_readdir(search);
+                this = backend_readdir(cursor.stream);
+                cursor.position++;
             }
 
             i++;
         } else {
             result.status = NFS3ERR_IO;
-            backend_closedir(search);
+            close_dir();
             return result;
         }
     }
-    backend_closedir(search);
+    cursor.next = this;
+    if (!this || (exports_opts & OPT_REMOVABLE))
+        close_dir();
 
     if (entry[0].name)
         resok.reply.entries = &entry[0];
