@@ -373,7 +373,7 @@ post_op_fh3 fh_extend_type(nfs_fh3 fh, const char *path, unsigned int type)
  * result: where to store path if seach is complete
  */
 static int fh_rec(const unfs3_fh_t * fh, int pos, const char *lead,
-                  char *result)
+                  char *result, int use_ino)
 {
     backend_dirstream *search;
     struct dirent *entry;
@@ -393,18 +393,20 @@ static int fh_rec(const unfs3_fh_t * fh, int pos, const char *lead,
     if (!search)
         return FALSE;
 
-    entry = backend_readdir(search);
-
-    while (entry) {
+    while ((entry = backend_readdir(search)) != NULL) {
+#if defined(__linux__) && !defined(AFS_SUPPORT)
+        /* Only directories can lead to a matching descendant. */
+        if (use_ino && entry->d_type == DT_REG && entry->d_ino &&
+            entry->d_ino != fh->ino)
+            continue;
+#endif
         if (strlen(lead) + strlen(entry->d_name) + 1 < NFS_MAXPATHLEN) {
 
             sprintf(obj, "%s/%s", lead, entry->d_name);
 
             res = backend_lstat(obj, &buf);
-            if (res == -1) {
-                buf.st_dev = 0;
-                buf.st_ino = 0;
-            }
+            if (res == -1)
+                continue;
 
             if (buf.st_dev == fh->dev && buf.st_ino == fh->ino) {
                 /* found the object */
@@ -419,14 +421,15 @@ static int fh_rec(const unfs3_fh_t * fh, int pos, const char *lead,
 #endif
             }
 
-            if (strcmp(entry->d_name, "..") != 0 &&
+            if (S_ISDIR(buf.st_mode) &&
+                strcmp(entry->d_name, "..") != 0 &&
                 strcmp(entry->d_name, ".") != 0 &&
                 FH_HASH(buf.st_ino) == fh->inos[pos]) {
                 /*
                  * might be directory we're looking for,
                  * try descending into it
                  */
-                rec = fh_rec(fh, pos + 1, obj, result);
+                rec = fh_rec(fh, pos + 1, obj, result, use_ino);
                 if (rec) {
                     /* object was found in dir */
                     backend_closedir(search);
@@ -434,7 +437,6 @@ static int fh_rec(const unfs3_fh_t * fh, int pos, const char *lead,
                 }
             }
         }
-        entry = backend_readdir(search);
     }
 
     backend_closedir(search);
@@ -467,7 +469,12 @@ char *fh_decomp_raw(const unfs3_fh_t * fh)
     if (fh->len == 0)
         return "/";
 
-    rec = fh_rec(fh, 0, "/", result);
+    rec = fh_rec(fh, 0, "/", result, TRUE);
+#if defined(__linux__) && !defined(AFS_SUPPORT)
+    /* Bind-mounted files can have a different directory-entry inode. */
+    if (!rec)
+        rec = fh_rec(fh, 0, "/", result, FALSE);
+#endif
 
     if (rec)
         return result;
