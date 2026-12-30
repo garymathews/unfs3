@@ -969,7 +969,7 @@ READDIR3res *nfsproc3_readdir_3_svc(READDIR3args * argp,
     args.dircount = args.maxcount = argp->count;
     result.status = read_dir(path, &args, rqstp, &ok->reply, NULL);
     memset(ok->cookieverf, 0, sizeof(ok->cookieverf));
-    ok->dir_attributes = get_post_stat(path, rqstp);
+    ok->dir_attributes = get_post_cached(rqstp);
     return &result;
 }
 
@@ -987,7 +987,7 @@ READDIRPLUS3res *nfsproc3_readdirplus_3_svc(READDIRPLUS3args *argp,
     else
         result.status = read_dir(path, argp, rqstp, NULL, &ok->reply);
     memset(ok->cookieverf, 0, sizeof(ok->cookieverf));
-    ok->dir_attributes = get_post_stat(path, rqstp);
+    ok->dir_attributes = get_post_cached(rqstp);
     return &result;
 }
 
