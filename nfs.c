@@ -957,6 +957,8 @@ READDIR3res *nfsproc3_readdir_3_svc(READDIR3args * argp,
 
     PREP(path, argp->dir);
 
+    if (argp->count > READDIR_UDP_SIZE && get_socket_type(rqstp) != SOCK_STREAM)
+        argp->count = READDIR_UDP_SIZE;
     result = read_dir(path, argp->cookie, argp->cookieverf, argp->count);
     result.READDIR3res_u.resok.dir_attributes = get_post_stat(path, rqstp);
 
@@ -1047,7 +1049,8 @@ FSINFO3res *nfsproc3_fsinfo_3_svc(FSINFO3args * argp, struct svc_req * rqstp)
     result.FSINFO3res_u.resok.wtmax = maxdata;
     result.FSINFO3res_u.resok.wtpref = maxdata;
     result.FSINFO3res_u.resok.wtmult = 4096;
-    result.FSINFO3res_u.resok.dtpref = 4096;
+    result.FSINFO3res_u.resok.dtpref =
+        maxdata == NFS_MAXDATA_TCP ? READDIR_TCP_SIZE : READDIR_UDP_SIZE;
     result.FSINFO3res_u.resok.maxfilesize = ~0ULL;
     result.FSINFO3res_u.resok.time_delta.seconds = backend_time_delta_seconds;
     result.FSINFO3res_u.resok.time_delta.nseconds = 0;

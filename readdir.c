@@ -28,13 +28,6 @@
 #include "error.h"
 
 /*
- * maximum number of entries in readdir results
- *
- * this is 4096 / 28 (the minimum size of an entry3)
- */
-#define MAX_ENTRIES 143
-
-/*
  * static READDIR3resok size with XDR overhead
  *
  * 88 bytes attributes, 8 bytes verifier, 4 bytes value_follows for
@@ -49,13 +42,8 @@
  */
 #define ENTRY_SIZE 24
 
-/*
- * size of a name with XDR overhead
- *
- * XDR pads to multiple of 4 bytes
- */
-#define NAME_SIZE(x) (((strlen((x))+3)/4)*4)
-
+/* At least four bytes of padded name data per entry. */
+#define MAX_ENTRIES ((READDIR_TCP_SIZE - RESOK_SIZE) / (ENTRY_SIZE + 4))
 
 /*
  * Keep the lookahead entry on its original stream. A retry or a different
@@ -117,7 +105,8 @@ READDIR3res read_dir(const char *path, cookie3 cookie, cookieverf3 verf,
     int res;
     struct dirent *this;
     count3 i, real_count;
-    static char obj[NFS_MAXPATHLEN * MAX_ENTRIES];
+    static char names[READDIR_TCP_SIZE];
+    char *name = names;
     char scratch[NFS_MAXPATHLEN];
 
     /* check upper part of cookie */
@@ -136,9 +125,8 @@ READDIR3res read_dir(const char *path, cookie3 cookie, cookieverf3 verf,
         cookie &= 0xFFFFFFFFULL;
     }
 
-    /* we refuse to return more than 4k from READDIR */
-    if (count > 4096)
-        count = 4096;
+    if (count > READDIR_TCP_SIZE)
+        count = READDIR_TCP_SIZE;
 
     /* account for size of information heading resok structure */
     real_count = RESOK_SIZE;
@@ -177,71 +165,52 @@ READDIR3res read_dir(const char *path, cookie3 cookie, cookieverf3 verf,
 
     this = cursor.next;
     i = 0;
-    entry[0].name = NULL;
-    while (this && real_count < count && i < MAX_ENTRIES) {
-        if (i > 0)
-            entry[i - 1].nextentry = &entry[i];
+    while (this && i < MAX_ENTRIES) {
+        size_t len = strlen(this->d_name);
+        size_t size = ENTRY_SIZE + ((len + 3) & ~3U);
 
-        if (strlen(path) + strlen(this->d_name) + 1 < NFS_MAXPATHLEN) {
-
-            if (strcmp(path, "/") == 0)
-                sprintf(scratch, "/%s", this->d_name);
-            else
-                sprintf(scratch, "%s/%s", path, this->d_name);
-
-            res = backend_lstat(scratch, &buf);
-            if (res == -1) {
-                result.status = readdir_err();
-                close_dir();
-                return result;
-            }
-
-            strcpy(&obj[i * NFS_MAXPATHLEN], this->d_name);
-
-            if(opt_32_bit_truncate) {
-                /* See comment in attr.c:get_post_buf */
-                entry[i].fileid =
-                    (buf.st_ino >> 32) ^ (buf.st_ino & 0xffffffff);
-            } else {
-                entry[i].fileid = buf.st_ino;
-            }
-
-            entry[i].name = &obj[i * NFS_MAXPATHLEN];
-            entry[i].cookie = (cookie + 1 + i) | rcookie;
-            entry[i].nextentry = NULL;
-
-            /* account for entry size */
-            real_count += ENTRY_SIZE + NAME_SIZE(this->d_name);
-
-            /* whoops, overflowed the maximum size */
-            if (real_count > count && i > 0)
-                entry[i - 1].nextentry = NULL;
-            else {
-                /* advance to next entry */
-                this = backend_readdir(cursor.stream);
-                cursor.position++;
-            }
-
-            i++;
-        } else {
+        if (real_count + size > count) {
+            if (i)
+                break;
+            result.status = NFS3ERR_TOOSMALL;
+            close_dir();
+            return result;
+        }
+        if (snprintf(scratch, sizeof(scratch), "%s/%s", path, this->d_name)
+            >= (int)sizeof(scratch)) {
             result.status = NFS3ERR_IO;
             close_dir();
             return result;
         }
+        res = backend_lstat(scratch, &buf);
+        if (res == -1) {
+            result.status = readdir_err();
+            close_dir();
+            return result;
+        }
+
+        entry[i].fileid = buf.st_ino;
+        if (opt_32_bit_truncate)
+            entry[i].fileid = (entry[i].fileid >> 32) ^
+                              (entry[i].fileid & 0xffffffff);
+
+        memcpy(name, this->d_name, len + 1);
+        entry[i].name = name;
+        name += len + 1;
+        entry[i].cookie = ++cursor.position | rcookie;
+        entry[i].nextentry = NULL;
+        if (i)
+            entry[i - 1].nextentry = &entry[i];
+        i++;
+        real_count += size;
+        this = backend_readdir(cursor.stream);
     }
     cursor.next = this;
     if (!this || (exports_opts & OPT_REMOVABLE))
         close_dir();
 
-    if (entry[0].name)
-        resok.reply.entries = &entry[0];
-    else
-        resok.reply.entries = NULL;
-
-    if (this)
-        resok.reply.eof = FALSE;
-    else
-        resok.reply.eof = TRUE;
+    resok.reply.entries = i ? entry : NULL;
+    resok.reply.eof = this == NULL;
 
     memcpy(resok.cookieverf, verf, NFS3_COOKIEVERFSIZE);
 
