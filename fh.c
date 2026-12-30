@@ -365,6 +365,15 @@ post_op_fh3 fh_extend_type(nfs_fh3 fh, const char *path, unsigned int type)
  *   object
  */
 
+/* Sibling cache misses often share the last resolved parent directory. */
+static struct {
+    char path[NFS_MAXPATHLEN];
+    unsigned char prefix[FH_MAXLEN];
+    int depth;
+    dev_t dev;
+    uint64 ino;
+} last_parent;
+
 /*
  * recursive directory search
  * fh:     filehandle being resolved
@@ -431,7 +440,13 @@ static int fh_rec(const unfs3_fh_t * fh, int pos, const char *lead,
                  */
                 rec = fh_rec(fh, pos + 1, obj, result, use_ino);
                 if (rec) {
-                    /* object was found in dir */
+                    if (pos + 2 == fh->len) {
+                        last_parent.depth = pos + 1;
+                        last_parent.dev = buf.st_dev;
+                        last_parent.ino = buf.st_ino;
+                        memcpy(last_parent.prefix, fh->inos, pos + 1);
+                        strcpy(last_parent.path, obj);
+                    }
                     backend_closedir(search);
                     return TRUE;
                 }
@@ -458,7 +473,8 @@ static int fh_rec(const unfs3_fh_t * fh, int pos, const char *lead,
  */
 char *fh_decomp_raw(const unfs3_fh_t * fh)
 {
-    int rec = 0;
+    int rec;
+    backend_statstruct dir;
     static char result[NFS_MAXPATHLEN];
 
     /* valid fh? */
@@ -468,6 +484,14 @@ char *fh_decomp_raw(const unfs3_fh_t * fh)
     /* special case for root directory */
     if (fh->len == 0)
         return "/";
+
+    /* The prefix is only a hint. Validate the directory and the target. */
+    if (last_parent.depth && last_parent.depth == fh->len - 1 &&
+        !memcmp(last_parent.prefix, fh->inos, last_parent.depth) &&
+        backend_lstat(last_parent.path, &dir) == 0 && S_ISDIR(dir.st_mode) &&
+        dir.st_dev == last_parent.dev && dir.st_ino == last_parent.ino &&
+        fh_rec(fh, last_parent.depth, last_parent.path, result, TRUE))
+        return result;
 
     rec = fh_rec(fh, 0, "/", result, TRUE);
 #if defined(__linux__) && !defined(AFS_SUPPORT)
