@@ -10,7 +10,9 @@
 #include <sys/types.h>
 #include <sys/stat.h>
 #include <rpc/rpc.h>
-#include <limits.h>
+#ifndef WIN32
+#include <syslog.h>
+#endif
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -26,176 +28,121 @@
 #include "Config/exports.h"
 #include "backend.h"
 
-/* number of entries in fh cache */
-#define CACHE_ENTRIES	4096
+struct cache_entry {
+    uint32 dev;
+    uint64 ino;
+    struct cache_entry *next;
+    struct cache_entry *older, *newer;
+    char path[];
+};
 
-typedef struct {
-    uint32 dev;			/* device */
-    uint64 ino;			/* inode */
-    char path[NFS_MAXPATHLEN];	/* pathname */
-    unsigned int use;		/* last use */
-} unfs3_cache_t;
-
-static unfs3_cache_t fh_cache[CACHE_ENTRIES];
+static struct cache_entry **buckets;
+static struct cache_entry lru;
+static int capacity;
 
 /* statistics */
 int fh_cache_max = 0;
 int fh_cache_use = 0;
 int fh_cache_hit = 0;
 
-/* counter for LRU */
-static unsigned int fh_cache_time = 0;
-
-/*
- * last returned entry
- *
- * this entry must not be overwritten before the next lookup, because
- * operations such as CREATE may still be needing the path inside the
- * entry for getting directory attributes
- *
- * this is needed since fh_cache_time can roll around to 0, thus
- * making the entry evictable
- */
-static int fh_last_entry = -1;
-
-/*
- * return next pseudo-time value for LRU counter
- */
-static unsigned int fh_cache_next(void)
+void fh_cache_init(int entries)
 {
-    return ++fh_cache_time;
+    capacity = entries;
+    buckets = calloc(capacity, sizeof(*buckets));
+    if (!buckets) {
+        logmsg(LOG_CRIT, "Cannot allocate filehandle cache");
+        exit(1);
+    }
+    lru.older = lru.newer = &lru;
 }
 
-/*
- * initialize cache
- */
-void fh_cache_init(void)
+/* Return the link to a matching entry or the end of its bucket. */
+static struct cache_entry **find_entry(uint32 dev, uint64 ino)
 {
-    memset(fh_cache, 0, sizeof(unfs3_cache_t) * CACHE_ENTRIES);
+    struct cache_entry **link = &buckets[(ino ^ (ino >> 32) ^ dev) % capacity];
+
+    while (*link && ((*link)->dev != dev || (*link)->ino != ino))
+        link = &(*link)->next;
+    return link;
 }
 
-/*
- * find cache index to use for new entry
- * returns either an empty slot or the least recently used slot if no
- * empty slot is present
- */
-static int fh_cache_lru(void)
+static void unlink_entry(struct cache_entry *entry)
 {
-    unsigned int best = UINT_MAX;
-    int best_idx = 0;
-    int i;
+    entry->older->newer = entry->newer;
+    entry->newer->older = entry->older;
+}
 
-    /* if cache is not full, we simply hand out the next slot */
-    if (fh_cache_max < CACHE_ENTRIES - 1)
-        return fh_cache_max++;
+static void mark_recent(struct cache_entry *entry)
+{
+    entry->older = lru.older;
+    entry->newer = &lru;
+    lru.older->newer = entry;
+    lru.older = entry;
+}
 
-    for (i = 0; i < CACHE_ENTRIES; i++) {
-        if (i == fh_last_entry)
-            continue;
-        if (fh_cache[i].use == 0)
-            return i;
-        if (fh_cache[i].use < best) {
-            best = fh_cache[i].use;
-            best_idx = i;
-        }
+static void discard_entry(struct cache_entry **link)
+{
+    struct cache_entry *entry = *link;
+
+    *link = entry->next;
+    unlink_entry(entry);
+    free(entry);
+    fh_cache_max--;
+}
+
+void fh_cache_add(uint32 dev, uint64 ino, const char *path)
+{
+    struct cache_entry **link = find_entry(dev, ino);
+    struct cache_entry *entry = *link;
+
+    if (entry && strcmp(entry->path, path) == 0) {
+        unlink_entry(entry);
+        mark_recent(entry);
+        return;
     }
 
-    /* avoid stomping over last returned entry */
-    if (best_idx == 0 && fh_last_entry == 0)
-        best_idx = 1;
+    entry = malloc(sizeof(*entry) + strlen(path) + 1);
+    if (!entry)
+        return;
 
-    return best_idx;
+    entry->dev = dev;
+    entry->ino = ino;
+    strcpy(entry->path, path);
+    if (*link)
+        discard_entry(link);
+    entry->next = *link;
+    *link = entry;
+    mark_recent(entry);
+    fh_cache_max++;
+
+    if (fh_cache_max > capacity) {
+        struct cache_entry *oldest = lru.newer;
+
+        discard_entry(find_entry(oldest->dev, oldest->ino));
+    }
 }
 
-/*
- * invalidate (clear) a cache entry
- */
-static void fh_cache_inval(int idx)
-{
-    fh_cache[idx].dev = 0;
-    fh_cache[idx].ino = 0;
-    fh_cache[idx].use = 0;
-    fh_cache[idx].path[0] = 0;
-}
-
-/*
- * find index given device and inode number
- */
-static int fh_cache_index(uint32 dev, uint64 ino)
-{
-    int i, res = -1;
-
-    for (i = 0; i < fh_cache_max + 1; i++)
-        if (fh_cache[i].dev == dev && fh_cache[i].ino == ino) {
-            res = i;
-            break;
-        }
-
-    return res;
-}
-
-/*
- * add an entry to the filehandle cache
- */
-char *fh_cache_add(uint32 dev, uint64 ino, const char *path)
-{
-    int idx;
-
-    /* if we already have a matching entry, overwrite that */
-    idx = fh_cache_index(dev, ino);
-
-    /* otherwise overwrite least recently used entry */
-    if (idx == -1)
-        idx = fh_cache_lru();
-
-    fh_cache[idx].dev = dev;
-    fh_cache[idx].ino = ino;
-    fh_cache[idx].use = fh_cache_next();
-
-    strcpy(fh_cache[idx].path, path);
-
-    return fh_cache[idx].path;
-}
-
-/*
- * lookup an entry in the cache given a device, inode, and generation number
- */
 static char *fh_cache_lookup(uint32 dev, uint64 ino)
 {
-    int i, res;
+    struct cache_entry **link = find_entry(dev, ino);
+    struct cache_entry *entry = *link;
     backend_statstruct buf;
 
-    i = fh_cache_index(dev, ino);
+    if (!entry)
+        return NULL;
 
-    if (i != -1) {
-        /* check whether path to <dev,ino> relation still holds */
-        res = backend_lstat(fh_cache[i].path, &buf);
-        if (res == -1) {
-            /* object does not exist any more */
-            fh_cache_inval(i);
-            return NULL;
-        }
-        if (buf.st_dev == dev && buf.st_ino == ino) {
-            /* cache hit, update time on cache entry */
-            fh_cache[i].use = fh_cache_next();
-
-            /* update stat cache */
-            fix_dir_times(fh_cache[i].path, &buf);
-            st_cache_valid = TRUE;
-            st_cache = buf;
-
-            /* prevent next fh_cache_add from overwriting entry */
-            fh_last_entry = i;
-
-            return fh_cache[i].path;
-        } else {
-            /* path to <dev,ino> relation has changed */
-            fh_cache_inval(i);
-            return NULL;
-        }
+    if (backend_lstat(entry->path, &buf) == -1 ||
+        buf.st_dev != dev || buf.st_ino != ino) {
+        discard_entry(link);
+        return NULL;
     }
 
-    return NULL;
+    unlink_entry(entry);
+    mark_recent(entry);
+    fix_dir_times(entry->path, &buf);
+    st_cache_valid = TRUE;
+    st_cache = buf;
+    return entry->path;
 }
 
 /*
@@ -210,12 +157,16 @@ void fh_cache_update(nfs_fh3 fh, char *path)
         fh_cache_add(obj->dev, buf.st_ino, path);
     }
 }
+
 /*
  * resolve a filename into a path
  * cache-using wrapper for fh_decomp_raw
  */
 char *fh_decomp(nfs_fh3 fh)
 {
+    /* RENAME and LINK need two paths to survive cache replacements. */
+    static char paths[2][NFS_MAXPATHLEN];
+    static unsigned int slot;
     char *result;
     unfs3_fh_t obj = fh_decode(&fh);
 
@@ -281,7 +232,7 @@ char *fh_decomp(nfs_fh3 fh)
 
         if (result)
             /* add to cache for later use if resolution ok */
-            result = fh_cache_add(obj.dev, obj.ino, result);
+            fh_cache_add(obj.dev, obj.ino, result);
         else
             /* could not resolve in any way */
             st_cache_valid = FALSE;
@@ -289,7 +240,10 @@ char *fh_decomp(nfs_fh3 fh)
         /* found, update cache hit statistic */
         fh_cache_hit++;
 
-    return result;
+    if (!result)
+        return NULL;
+    slot ^= 1;
+    return strcpy(paths[slot], result);
 }
 
 /*

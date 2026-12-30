@@ -86,6 +86,10 @@ write its pid (process id) to the given file. Upon exit, the daemon
 will remove the file. Failure to create or remove the pid file is
 not considered fatal and only reported to syslog.
 .TP
+.BI "\-H " "\<count\>"
+Keep up to this many filehandle paths in memory (default 16384).
+A larger cache reduces directory searches when clients revisit many files.
+.TP
 .B \-u
 Use an unprivileged port for NFS and MOUNT service. Normally,
 .B unfsd

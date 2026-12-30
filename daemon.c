@@ -25,6 +25,7 @@
 #endif				       /* WIN32 */
 
 #include <fcntl.h>
+#include <limits.h>
 #include <memory.h>
 #include <signal.h>
 #include <stdarg.h>
@@ -70,6 +71,7 @@ writeverf3 wverf;
 cookie3 rcookie = 0;
 
 /* options and default values */
+static int cache_entries = 16384;
 int opt_detach = TRUE;
 char *opt_exports = "/etc/exports";
 int opt_cluster = FALSE;
@@ -238,7 +240,7 @@ static void remove_pid_file(void)
 static void parse_options(int argc, char **argv)
 {
     int opt = 0;
-    char *optstring = "3bcC:de:hl:m:n:prstTuwi:";
+    char *optstring = "3bcC:de:hH:l:m:n:prstTuwi:";
 
 #if defined(WIN32) || defined(AFS_SUPPORT)
     /* Allways truncate to 32 bits in these cases */
@@ -277,10 +279,24 @@ static void parse_options(int argc, char **argv)
 #endif
                 opt_exports = optarg;
                 break;
+            case 'H': {
+                char *end;
+                long entries;
+
+                errno = 0;
+                entries = strtol(optarg, &end, 10);
+                if (errno || *end || entries < 1 || entries >= INT_MAX) {
+                    fprintf(stderr, "Invalid filehandle cache size\n");
+                    exit(1);
+                }
+                cache_entries = entries;
+                break;
+            }
             case 'h':
                 printf(UNFS_NAME);
                 printf("Usage: %s [options]\n", argv[0]);
                 printf("\t-h          display this short option summary\n");
+                printf("\t-H <count>  filehandle cache entries (default 16384)\n");
                 printf("\t-u          use unprivileged port for services\n");
                 printf("\t-d          do not detach from terminal\n");
                 printf("\t-e <file>   file to use instead of /etc/exports\n");
@@ -1273,7 +1289,7 @@ int main(int argc, char **argv)
         create_pid_file();
 
         /* initialize internal stuff */
-        fh_cache_init();
+        fh_cache_init(cache_entries);
         fd_cache_init();
         get_squash_ids();
         exports_parse();
