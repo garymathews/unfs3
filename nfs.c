@@ -237,20 +237,30 @@ ACCESS3res *nfsproc3_access_3_svc(ACCESS3args * argp, struct svc_req * rqstp)
     static ACCESS3res result;
     char *path;
     post_op_attr post;
-    mode_t mode;
+    uint32 requested = argp->access;
     int newaccess = 0;
 
     PREP(path, argp->object);
     post = get_post_cached(rqstp);
-    mode = post.post_op_attr_u.attributes.mode;
 
-    if (access(path, R_OK) != -1)
+    /* Directory LOOKUP and DELETE depend on the underlying access bits. */
+    if (post.post_op_attr_u.attributes.type == NF3DIR) {
+        if (requested & ACCESS3_LOOKUP)
+            requested |= ACCESS3_READ | ACCESS3_EXECUTE;
+        if (requested & ACCESS3_DELETE)
+            requested |= ACCESS3_MODIFY;
+    }
+    if (opt_readable_executables && (requested & ACCESS3_READ))
+        requested |= ACCESS3_EXECUTE;
+
+    if ((requested & ACCESS3_READ) && access(path, R_OK) != -1)
         newaccess |= ACCESS3_READ;
 
-    if (access(path, W_OK) != -1)
+    if ((requested & (ACCESS3_MODIFY | ACCESS3_EXTEND)) &&
+        access(path, W_OK) != -1)
         newaccess |= ACCESS3_MODIFY | ACCESS3_EXTEND;
 
-    if (access(path, X_OK) != -1) {
+    if ((requested & ACCESS3_EXECUTE) && access(path, X_OK) != -1) {
         newaccess |= ACCESS3_EXECUTE;
         if (opt_readable_executables)
             newaccess |= ACCESS3_READ;
