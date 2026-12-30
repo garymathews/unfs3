@@ -12,6 +12,11 @@
 #include <ws2tcpip.h>
 #endif
 
+#ifdef __linux__
+#include <sys/prctl.h>
+#include <sys/wait.h>
+#endif
+
 #include <sys/file.h>
 #include <sys/types.h>
 #include <sys/stat.h>
@@ -62,6 +67,7 @@
 #define SIG_PF void(*)(int)
 #endif
 
+#define MAX_WORKERS 64
 #define UNFS_NAME "UNFS3 unfsd " PACKAGE_VERSION " (C) 2003-2025, various authors\n"
 
 /* write verifier */
@@ -77,6 +83,7 @@ int opt_tcponly = FALSE;
 unsigned int opt_nfs_port = NFS_PORT;	/* 0 means RPC_ANYSOCK */
 unsigned int opt_mount_port = NFS_PORT;
 int opt_singleuser = FALSE;
+int opt_workers = 1;
 int opt_brute_force = FALSE;
 int opt_testconfig = FALSE;
 struct in6_addr opt_bind_addr;
@@ -237,7 +244,11 @@ static void remove_pid_file(void)
 static void parse_options(int argc, char **argv)
 {
     int opt = 0;
-    char *optstring = "3bcC:de:hH:l:m:n:prstTuwi:";
+    const char *optstring =
+#ifdef __linux__
+        "j:"
+#endif
+        "3bcC:de:hH:l:m:n:prstTuwi:";
 
 #if defined(WIN32) || defined(AFS_SUPPORT)
     /* Allways truncate to 32 bits in these cases */
@@ -276,17 +287,24 @@ static void parse_options(int argc, char **argv)
 #endif
                 opt_exports = optarg;
                 break;
+#ifdef __linux__
+            case 'j':
+#endif
             case 'H': {
                 char *end;
                 long entries;
 
                 errno = 0;
                 entries = strtol(optarg, &end, 10);
-                if (errno || *end || entries < 1 || entries >= INT_MAX) {
-                    fprintf(stderr, "Invalid filehandle cache size\n");
+                if (errno || *end || entries < 1 || entries >= INT_MAX ||
+                    (opt == 'j' && entries > MAX_WORKERS)) {
+                    fprintf(stderr, "Invalid count for -%c\n", opt);
                     exit(1);
                 }
-                cache_entries = entries;
+                if (opt == 'j')
+                    opt_workers = entries;
+                else
+                    cache_entries = entries;
                 break;
             }
             case 'h':
@@ -294,6 +312,9 @@ static void parse_options(int argc, char **argv)
                 printf("Usage: %s [options]\n", argv[0]);
                 printf("\t-h          display this short option summary\n");
                 printf("\t-H <count>  filehandle cache entries (default 16384)\n");
+#ifdef __linux__
+                printf("\t-j <count>  TCP workers (default 1, requires -s -t and separate ports)\n");
+#endif
                 printf("\t-u          use unprivileged port for services\n");
                 printf("\t-d          do not detach from terminal\n");
                 printf("\t-e <file>   file to use instead of /etc/exports\n");
@@ -384,11 +405,65 @@ static void parse_options(int argc, char **argv)
     }
 }
 
+#ifndef WIN32
+static volatile sig_atomic_t shutdown_signal;
+static volatile sig_atomic_t reload_exports;
+static volatile sig_atomic_t show_stats;
+
+static void handle_signal(int sig)
+{
+    if (sig == SIGHUP)
+        reload_exports = TRUE;
+    else if (sig == SIGUSR1)
+        show_stats = TRUE;
+    else
+        shutdown_signal = sig;
+}
+#endif
+
+#ifdef __linux__
+static pid_t workers[MAX_WORKERS - 1];
+static int children;
+
+/* Share only the NFS listener. The parent owns the mount list and rpcbind. */
+static void start_workers(SVCXPRT *mount_transport)
+{
+    pid_t parent = getpid();
+
+    while (children < opt_workers - 1) {
+        pid_t child = fork();
+
+        if (child == -1) {
+            logmsg(LOG_CRIT, "Cannot start NFS worker: %s", strerror(errno));
+            daemon_exit(CRISIS);
+        }
+        if (!child) {
+            children = 0;
+            opt_pid_file = NULL;
+            opt_portmapper = FALSE;
+            if (prctl(PR_SET_PDEATHSIG, SIGTERM) || getppid() != parent)
+                _exit(1);
+            svc_destroy(mount_transport);
+            return;
+        }
+        workers[children++] = child;
+    }
+}
+#endif
+
 /*
  * signal handler and error exit function
  */
 void daemon_exit(int error)
 {
+#ifdef __linux__
+    for (int i = 0; i < children; i++) {
+        if (error == SIGHUP || error == SIGUSR1)
+            kill(workers[i], error);
+        else
+            kill(workers[i], SIGTERM);
+    }
+#endif
 #ifndef WIN32
     if (error == SIGHUP) {
         get_squash_ids();
@@ -418,9 +493,16 @@ void daemon_exit(int error)
         svc_unreg(NFS3_PROGRAM, NFS_V3);
     }
 
-    if (error == SIGSEGV)
-        logmsg(LOG_EMERG, "Segmentation fault");
+#ifdef __linux__
+    if (error == SIGCHLD)
+        logmsg(LOG_CRIT, "NFS worker exited unexpectedly");
+    while (children) {
+        pid_t pid = workers[--children];
 
+        while (waitpid(pid, NULL, 0) == -1 && errno == EINTR)
+            continue;
+    }
+#endif
     fd_cache_purge();
 
     if (opt_detach)
@@ -1033,6 +1115,14 @@ static SVCXPRT *create_tcp_transport(unsigned int port)
         exit(1);
     }
 
+#ifdef __linux__
+    /* Several workers may wake for the same incoming connection. */
+    if (opt_workers > 1 && port == opt_nfs_port &&
+        fcntl(sock, F_SETFL, O_NONBLOCK) == -1) {
+        perror("fcntl");
+        exit(1);
+    }
+#endif
     transp = svc_vc_create(sock, 0, 0);
 
     if (transp == NULL) {
@@ -1057,6 +1147,18 @@ static void unfs3_svc_run(void)
 #endif
 
     for (;;) {
+#ifndef WIN32
+        if (shutdown_signal)
+            daemon_exit(shutdown_signal);
+        if (reload_exports) {
+            reload_exports = FALSE;
+            daemon_exit(SIGHUP);
+        }
+        if (show_stats) {
+            show_stats = FALSE;
+            daemon_exit(SIGUSR1);
+        }
+#endif
         fd_cache_close_inactive();
 
 #if defined(HAVE_SVC_GETREQ_POLL) && HAVE_DECL_SVC_POLLFD
@@ -1161,6 +1263,12 @@ int main(int argc, char **argv)
         exit(1);
     }
 
+    if (opt_workers > 1 && (!opt_singleuser || !opt_tcponly ||
+                            opt_nfs_port == opt_mount_port)) {
+        fprintf(stderr, "Multiple workers require -s -t and separate NFS and MOUNT ports\n");
+        exit(1);
+    }
+
     /* init write verifier */
     regenerate_write_verifier();
 
@@ -1229,14 +1337,20 @@ int main(int argc, char **argv)
     if (!opt_detach || pid == 0) {
 #ifndef WIN32
         sigemptyset(&actset);
-        act.sa_handler = daemon_exit;
+        act.sa_handler = handle_signal;
         act.sa_mask = actset;
         act.sa_flags = 0;
         sigaction(SIGHUP, &act, NULL);
         sigaction(SIGTERM, &act, NULL);
         sigaction(SIGINT, &act, NULL);
         sigaction(SIGQUIT, &act, NULL);
-        sigaction(SIGSEGV, &act, NULL);
+#ifdef __linux__
+        if (opt_workers > 1) {
+            act.sa_flags = SA_NOCLDSTOP;
+            sigaction(SIGCHLD, &act, NULL);
+            act.sa_flags = 0;
+        }
+#endif
         sigaction(SIGUSR1, &act, NULL);
 
         act.sa_handler = SIG_IGN;
@@ -1271,14 +1385,17 @@ int main(int argc, char **argv)
         get_squash_ids();
         exports_parse();
 
+#ifdef __linux__
+        if (opt_workers > 1)
+            start_workers(tcptransp);
+#endif
         if (opt_detach) {
             close(pipefd[0]);
-            write(pipefd[1], "1", 1);
             close(pipefd[1]);
         }
 
         unfs3_svc_run();
-        exit(1);
+        daemon_exit(CRISIS);
         /* NOTREACHED */
     }
 

@@ -393,6 +393,10 @@ WRITE3res *nfsproc3_write_3_svc(WRITE3args * argp, struct svc_req * rqstp)
     write_by_owner(rqstp, st_cache);
 
     if (result.status == NFS3_OK) {
+        /* Another worker may receive COMMIT on a different connection. */
+        if (opt_workers > 1 && argp->stable == UNSTABLE)
+            argp->stable = FILE_SYNC;
+
         /* We allow caching of the fd only for unstable writes. This is to
            prevent generating a new write verifier for failed stable writes,
            when the fd was not in the cache. Besides, for stable writes, the

@@ -90,6 +90,14 @@ not considered fatal and only reported to syslog.
 Keep up to this many filehandle paths in memory (default 16384).
 A larger cache reduces directory searches when clients revisit many files.
 .TP
+.BI "\-j " "\<count\>"
+On Linux, serve independent TCP connections in up to 64 processes.
+The default is one process. Multiple workers require
+.BR "\-s \-t"
+and different NFS and MOUNT ports. Each worker has its own caches.
+Workers commit unstable writes before replying because another worker
+may receive the corresponding COMMIT. This can slow write-heavy workloads.
+.TP
 .B \-u
 Use an unprivileged port for NFS and MOUNT service. Normally,
 .B unfsd
