@@ -375,12 +375,18 @@ void fd_cache_purge(void)
  */
 void fd_cache_close_inactive(void)
 {
+    static time_t last_scan;
     time_t now;
     int i;
     int found_error = 0;
     int active_error = 0;
 
+    /* Entries and deadlines have one-second resolution. */
     now = time(NULL);
+    if (now == last_scan)
+        return;
+    last_scan = now;
+
     for (i = 0; i < FD_ENTRIES; i++) {
         /* Check for inactive open fds */
         if (fd_cache[i].use && fd_cache[i].fd != -1 &&
