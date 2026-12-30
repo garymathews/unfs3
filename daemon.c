@@ -1069,11 +1069,8 @@ static void unfs3_svc_run(void)
             pollfds_len = svc_max_pollfd;
         }
 
-        for (int i = 0; i < svc_max_pollfd; i++) {
-            pollfds[i].fd = svc_pollfd[i].fd;
-            pollfds[i].events = svc_pollfd[i].events;
-            pollfds[i].revents = 0;
-        }
+        /* Dispatch can resize the RPC array. poll() fills in revents. */
+        memcpy(pollfds, svc_pollfd, pollfds_len * sizeof(*pollfds));
 
         r = poll(pollfds, svc_max_pollfd, 2*1000);
         if (r < 0) {
