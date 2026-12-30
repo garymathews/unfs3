@@ -318,7 +318,7 @@ READ3res *nfsproc3_read_3_svc(READ3args * argp, struct svc_req * rqstp)
 {
     static READ3res result;
     char *path;
-    int fd, res;
+    int fd, slot, res;
     static char buf[NFS_MAXDATA_TCP + 1];
     unsigned int maxdata;
 
@@ -341,7 +341,7 @@ READ3res *nfsproc3_read_3_svc(READ3args * argp, struct svc_req * rqstp)
         argp->count = maxdata;
 
     if (result.status == NFS3_OK) {
-        fd = fd_open(path, argp->file, UNFS3_FD_READ, UNSTABLE);
+        fd = fd_open(path, argp->file, UNFS3_FD_READ, UNSTABLE, &slot);
         if (fd != -1) {
             /* Probe only at a possible EOF, keeping interior reads aligned. */
             uint64 size = st_cache.st_size;
@@ -353,8 +353,8 @@ READ3res *nfsproc3_read_3_svc(READ3args * argp, struct svc_req * rqstp)
             if (res > (int)argp->count)
                 res = argp->count;
 
-            fd_close(fd, UNFS3_FD_READ, result.READ3res_u.resok.eof ?
-                     FD_CLOSE_REAL : FD_CLOSE_VIRT);
+            fd_close(fd, slot, UNFS3_FD_READ,
+                     result.READ3res_u.resok.eof ? FD_CLOSE_REAL : FD_CLOSE_VIRT);
 
             if (res >= 0) {
                 result.READ3res_u.resok.count = res;
@@ -384,7 +384,7 @@ WRITE3res *nfsproc3_write_3_svc(WRITE3args * argp, struct svc_req * rqstp)
 {
     static WRITE3res result;
     char *path;
-    int fd, res, res_close;
+    int fd, slot, res, res_close;
 
     PREP(path, argp->file);
     result.status = join(is_reg(), exports_rw());
@@ -399,7 +399,8 @@ WRITE3res *nfsproc3_write_3_svc(WRITE3args * argp, struct svc_req * rqstp)
            fd will be removed from the cache by fd_close() below, so adding
            it to and removing it from the cache is just a waste of CPU cycles
          */
-        fd = fd_open(path, argp->file, UNFS3_FD_WRITE, argp->stable);
+        fd = fd_open(path, argp->file, UNFS3_FD_WRITE, argp->stable,
+                     &slot);
         if (fd != -1) {
             res =
                 backend_pwrite(fd, argp->data.data_val, argp->data.data_len,
@@ -407,9 +408,9 @@ WRITE3res *nfsproc3_write_3_svc(WRITE3args * argp, struct svc_req * rqstp)
 
             /* close for real if not UNSTABLE write */
             if (argp->stable == UNSTABLE)
-                res_close = fd_close(fd, UNFS3_FD_WRITE, FD_CLOSE_VIRT);
+                res_close = fd_close(fd, slot, UNFS3_FD_WRITE, FD_CLOSE_VIRT);
             else
-                res_close = fd_close(fd, UNFS3_FD_WRITE, FD_CLOSE_REAL);
+                res_close = fd_close(fd, slot, UNFS3_FD_WRITE, FD_CLOSE_REAL);
 
             if (res != -1 && res_close != -1) {
                 result.WRITE3res_u.resok.count = res;

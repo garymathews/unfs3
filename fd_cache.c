@@ -67,6 +67,7 @@
 #define PENDING_ERROR_TIMEOUT 7200     /* 2 hours */
 
 typedef struct {
+    int next;                   /* bucket chain or free list */
     int fd;			/* open file descriptor */
     int kind;			/* read or write */
     time_t use;			/* last use */
@@ -76,6 +77,13 @@ typedef struct {
 } fd_cache_t;
 
 static fd_cache_t fd_cache[FD_ENTRIES];
+static int buckets[FD_ENTRIES];
+static int first_free;
+
+static int bucket(uint32 dev, uint64 ino, int kind)
+{
+    return (dev ^ ino ^ (ino >> 32) ^ kind) % FD_ENTRIES;
+}
 
 /* statistics */
 int fd_cache_readers = 0;
@@ -89,6 +97,8 @@ void fd_cache_init(void)
     int i;
 
     for (i = 0; i < FD_ENTRIES; i++) {
+        buckets[i] = -1;
+        fd_cache[i].next = i + 1;
         fd_cache[i].fd = -1;
         fd_cache[i].kind = UNFS3_FD_READ;
         fd_cache[i].use = 0;
@@ -96,6 +106,8 @@ void fd_cache_init(void)
         fd_cache[i].ino = 0;
         fd_cache[i].gen = 0;
     }
+    fd_cache[FD_ENTRIES - 1].next = -1;
+    first_free = 0;
 }
 
 /*
@@ -104,12 +116,12 @@ void fd_cache_init(void)
  */
 static int fd_cache_unused(void)
 {
-    int i;
+    int idx = first_free;
     static time_t last_warning = 0;
 
-    for (i = 0; i < FD_ENTRIES; i++) {
-        if (fd_cache[i].use == 0)
-            return i;
+    if (idx != -1) {
+        first_free = fd_cache[idx].next;
+        return idx;
     }
 
     /* Do not print warning more than once per 10 second */
@@ -164,11 +176,15 @@ static int fd_cache_del(int idx, int keep_on_error)
     }
 
     if (res1 != -1 || !keep_on_error) {
-        fd_cache[idx].fd = -1;
-        fd_cache[idx].use = 0;
-        fd_cache[idx].dev = 0;
-        fd_cache[idx].ino = 0;
-        fd_cache[idx].gen = 0;
+        fd_cache_t *entry = &fd_cache[idx];
+        int *link = &buckets[bucket(entry->dev, entry->ino, entry->kind)];
+
+        while (*link != idx)
+            link = &fd_cache[*link].next;
+        *link = entry->next;
+        entry->next = first_free;
+        first_free = idx;
+        entry->use = 0;
     }
 
     return res1;
@@ -177,12 +193,17 @@ static int fd_cache_del(int idx, int keep_on_error)
 /*
  * add an entry to the cache
  */
-static void fd_cache_add(int fd, unfs3_fh_t * ufh, int kind)
+static int fd_cache_add(int fd, unfs3_fh_t * ufh, int kind)
 {
     int idx;
 
     idx = fd_cache_unused();
     if (idx != -1) {
+        int key = bucket(ufh->dev, ufh->ino, kind);
+
+        fd_cache[idx].next = buckets[key];
+        buckets[key] = idx;
+
         /* update statistics */
         if (kind == UNFS3_FD_READ)
             fd_cache_readers++;
@@ -196,54 +217,37 @@ static void fd_cache_add(int fd, unfs3_fh_t * ufh, int kind)
         fd_cache[idx].ino = ufh->ino;
         fd_cache[idx].gen = ufh->gen;
     }
-}
-
-/*
- * find entry by operating system fd number
- */
-static int idx_by_fd(int fd, int kind)
-{
-    int i;
-    int idx = -1;
-
-    for (i = 0; i < FD_ENTRIES; i++)
-        if (fd_cache[i].fd == fd && fd_cache[i].kind == kind) {
-            idx = i;
-            break;
-        }
     return idx;
 }
 
-/*
- * find entry by fh (device, inode, and generation number)
- */
-static int idx_by_fh(unfs3_fh_t * ufh, int kind)
+/* Pending write errors remain indexed until reported or expired. */
+static int idx_by_fh(const unfs3_fh_t *fh, int kind)
 {
-    int i;
-    int idx = -1;
+    int i = buckets[bucket(fh->dev, fh->ino, kind)];
 
-    for (i = 0; i < FD_ENTRIES; i++)
-        if (fd_cache[i].kind == kind) {
-            if (fd_cache[i].dev == ufh->dev && fd_cache[i].ino == ufh->ino &&
-                fd_cache[i].gen == ufh->gen) {
-                idx = i;
-                break;
-            }
-        }
-    return idx;
+    for (; i != -1; i = fd_cache[i].next) {
+        fd_cache_t *entry = &fd_cache[i];
+
+        if (entry->kind == kind && entry->dev == fh->dev &&
+            entry->ino == fh->ino && entry->gen == fh->gen)
+            return i;
+    }
+    return -1;
 }
 
 /*
  * open a file descriptor
  * uses fd from cache if possible
  */
-int fd_open(const char *path, nfs_fh3 nfh, int kind, stable_how stable)
+int fd_open(const char *path, nfs_fh3 nfh, int kind, stable_how stable,
+            int *slot)
 {
     int idx, res, fd;
     backend_statstruct buf;
     unfs3_fh_t fh = fh_decode(&nfh);
 
     idx = idx_by_fh(&fh, kind);
+    *slot = idx;
 
     if (idx != -1) {
         if (fd_cache[idx].fd == -1) {
@@ -291,7 +295,7 @@ int fd_open(const char *path, nfs_fh3 nfh, int kind, stable_how stable)
          * success, add to cache for later use
          */
         if (kind == UNFS3_FD_READ || stable == UNSTABLE)
-            fd_cache_add(fd, &fh, kind);
+            *slot = fd_cache_add(fd, &fh, kind);
         return fd;
     }
 }
@@ -300,11 +304,10 @@ int fd_open(const char *path, nfs_fh3 nfh, int kind, stable_how stable)
  * close a file descriptor
  * returns error number from real close() if applicable
  */
-int fd_close(int fd, int kind, int really_close)
+int fd_close(int fd, int idx, int kind, int really_close)
 {
-    int idx, res1 = 0, res2 = 0;
+    int res1 = 0, res2 = 0;
 
-    idx = idx_by_fd(fd, kind);
     if (idx != -1) {
         /* update usage time of cache entry */
         fd_cache[idx].use = time(NULL);
