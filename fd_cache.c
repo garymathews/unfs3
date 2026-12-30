@@ -237,7 +237,7 @@ static int idx_by_fh(unfs3_fh_t * ufh, int kind)
  * open a file descriptor
  * uses fd from cache if possible
  */
-int fd_open(const char *path, nfs_fh3 nfh, int kind, int allow_caching)
+int fd_open(const char *path, nfs_fh3 nfh, int kind, stable_how stable)
 {
     int idx, res, fd;
     backend_statstruct buf;
@@ -256,8 +256,16 @@ int fd_open(const char *path, nfs_fh3 nfh, int kind, int allow_caching)
         /* call open to obtain new fd */
         if (kind == UNFS3_FD_READ)
             fd = backend_open(path, O_RDONLY);
-        else
-            fd = backend_open(path, O_WRONLY);
+        else {
+            int flags = O_WRONLY;
+
+#ifdef __linux__
+            /* A stable write can commit data in the pwrite itself. */
+            if (stable != UNSTABLE)
+                flags |= stable == DATA_SYNC ? O_DSYNC : O_SYNC;
+#endif
+            fd = backend_open(path, flags);
+        }
         if (fd == -1)
             return -1;
 
@@ -282,7 +290,7 @@ int fd_open(const char *path, nfs_fh3 nfh, int kind, int allow_caching)
         /*
          * success, add to cache for later use
          */
-        if (allow_caching)
+        if (kind == UNFS3_FD_READ || stable == UNSTABLE)
             fd_cache_add(fd, &fh, kind);
         return fd;
     }
@@ -307,8 +315,12 @@ int fd_close(int fd, int kind, int really_close)
         else
             return 0;
     } else {
-        /* not in cache, sync and close directly */
+        /* A full cache can also leave an unstable write uncached. */
+#ifdef __linux__
+        if (kind == UNFS3_FD_WRITE && really_close == FD_CLOSE_VIRT)
+#else
         if (kind == UNFS3_FD_WRITE)
+#endif
             res1 = backend_fsync(fd);
 
         res2 = backend_close(fd);

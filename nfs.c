@@ -341,7 +341,7 @@ READ3res *nfsproc3_read_3_svc(READ3args * argp, struct svc_req * rqstp)
         argp->count = maxdata;
 
     if (result.status == NFS3_OK) {
-        fd = fd_open(path, argp->file, UNFS3_FD_READ, TRUE);
+        fd = fd_open(path, argp->file, UNFS3_FD_READ, UNSTABLE);
         if (fd != -1) {
             /* Probe only at a possible EOF, keeping interior reads aligned. */
             uint64 size = st_cache.st_size;
@@ -399,8 +399,7 @@ WRITE3res *nfsproc3_write_3_svc(WRITE3args * argp, struct svc_req * rqstp)
            fd will be removed from the cache by fd_close() below, so adding
            it to and removing it from the cache is just a waste of CPU cycles
          */
-        fd = fd_open(path, argp->file, UNFS3_FD_WRITE,
-                     (argp->stable == UNSTABLE));
+        fd = fd_open(path, argp->file, UNFS3_FD_WRITE, argp->stable);
         if (fd != -1) {
             res =
                 backend_pwrite(fd, argp->data.data_val, argp->data.data_len,
@@ -411,10 +410,6 @@ WRITE3res *nfsproc3_write_3_svc(WRITE3args * argp, struct svc_req * rqstp)
                 res_close = fd_close(fd, UNFS3_FD_WRITE, FD_CLOSE_VIRT);
             else
                 res_close = fd_close(fd, UNFS3_FD_WRITE, FD_CLOSE_REAL);
-
-            /* we always do fsync(), never fdatasync() */
-            if (argp->stable == DATA_SYNC)
-                argp->stable = FILE_SYNC;
 
             if (res != -1 && res_close != -1) {
                 result.WRITE3res_u.resok.count = res;
