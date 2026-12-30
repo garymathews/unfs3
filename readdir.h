@@ -10,7 +10,7 @@
 #define READDIR_TCP_SIZE 32768
 #define READDIR_UDP_SIZE 4096
 
-READDIR3res
-read_dir(const char *path, cookie3 cookie, cookieverf3 verf, count3 count);
+nfsstat3 read_dir(const char *path, const READDIRPLUS3args *args,
+                  struct svc_req *req, dirlist3 *plain, dirlistplus3 *plus);
 
 #endif

@@ -5,10 +5,9 @@
 UNFS3 is a user-space implementation of the NFSv3 server
 specification.
 
-UNFS3 supports all NFSv3 procedures with the exception of the
-READDIRPLUS procedure. It tries to provide as much information
-to NFS clients as possible, within the limits possible from
-user-space.
+UNFS3 supports all NFSv3 procedures. READDIRPLUS returns attributes and
+file handles alongside directory entries. Cluster mode uses READDIR and
+LOOKUP so client-specific file names are resolved correctly.
 
 See the unfsd(8) manpage for restrictions imposed on NFS
 operations (section RESTRICTIONS) and for possible races

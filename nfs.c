@@ -953,31 +953,35 @@ READDIR3res *nfsproc3_readdir_3_svc(READDIR3args * argp,
                                     struct svc_req * rqstp)
 {
     static READDIR3res result;
+    READDIR3resok *ok = &result.READDIR3res_u.resok;
+    READDIRPLUS3args args = {0};
     char *path;
 
     PREP(path, argp->dir);
-
-    if (argp->count > READDIR_UDP_SIZE && get_socket_type(rqstp) != SOCK_STREAM)
-        argp->count = READDIR_UDP_SIZE;
-    result = read_dir(path, argp->cookie, argp->cookieverf, argp->count);
-    result.READDIR3res_u.resok.dir_attributes = get_post_stat(path, rqstp);
-
+    args.dir = argp->dir;
+    args.cookie = argp->cookie;
+    args.dircount = args.maxcount = argp->count;
+    result.status = read_dir(path, &args, rqstp, &ok->reply, NULL);
+    memset(ok->cookieverf, 0, sizeof(ok->cookieverf));
+    ok->dir_attributes = get_post_stat(path, rqstp);
     return &result;
 }
 
-READDIRPLUS3res *nfsproc3_readdirplus_3_svc(U(READDIRPLUS3args * argp),
-        U(struct svc_req * rqstp))
+READDIRPLUS3res *nfsproc3_readdirplus_3_svc(READDIRPLUS3args *argp,
+                                           struct svc_req *rqstp)
 {
     static READDIRPLUS3res result;
+    READDIRPLUS3resok *ok = &result.READDIRPLUS3res_u.resok;
+    char *path;
 
-    /*
-     * we don't do READDIRPLUS since it involves filehandle and
-     * attribute getting which is impossible to do atomically
-     * from user-space
-     */
-    result.status = NFS3ERR_NOTSUPP;
-    result.READDIRPLUS3res_u.resfail.dir_attributes.attributes_follow = FALSE;
-
+    PREP(path, argp->dir);
+    /* Cluster names require the client-specific translation in LOOKUP. */
+    if (opt_cluster)
+        result.status = NFS3ERR_NOTSUPP;
+    else
+        result.status = read_dir(path, argp, rqstp, NULL, &ok->reply);
+    memset(ok->cookieverf, 0, sizeof(ok->cookieverf));
+    ok->dir_attributes = get_post_stat(path, rqstp);
     return &result;
 }
 
