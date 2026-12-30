@@ -176,20 +176,27 @@ READDIR3res read_dir(const char *path, cookie3 cookie, cookieverf3 verf,
             close_dir();
             return result;
         }
-        if (snprintf(scratch, sizeof(scratch), "%s/%s", path, this->d_name)
-            >= (int)sizeof(scratch)) {
-            result.status = NFS3ERR_IO;
-            close_dir();
-            return result;
+#if defined(__linux__) && !defined(AFS_SUPPORT)
+        /* Directory inodes can change at mount points. */
+        if (this->d_type == DT_REG && this->d_ino)
+            entry[i].fileid = this->d_ino;
+        else
+#endif
+        {
+            res = snprintf(scratch, sizeof(scratch), "%s/%s",
+                           strcmp(path, "/") ? path : "", this->d_name);
+            if (res < 0 || res >= (int)sizeof(scratch)) {
+                result.status = NFS3ERR_IO;
+                close_dir();
+                return result;
+            }
+            if (backend_lstat(scratch, &buf) == -1) {
+                result.status = readdir_err();
+                close_dir();
+                return result;
+            }
+            entry[i].fileid = buf.st_ino;
         }
-        res = backend_lstat(scratch, &buf);
-        if (res == -1) {
-            result.status = readdir_err();
-            close_dir();
-            return result;
-        }
-
-        entry[i].fileid = buf.st_ino;
         if (opt_32_bit_truncate)
             entry[i].fileid = (entry[i].fileid >> 32) ^
                               (entry[i].fileid & 0xffffffff);
