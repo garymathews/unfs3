@@ -226,8 +226,8 @@ LOOKUP3res *nfsproc3_lookup_3_svc(LOOKUP3args * argp, struct svc_req * rqstp)
         }
     }
 
-    /* overlaps with resfail */
-    result.LOOKUP3res_u.resok.dir_attributes = get_post_stat(path, rqstp);
+    /* LOOKUP leaves the parent intact. PREP already validated its inode. */
+    result.LOOKUP3res_u.resok.dir_attributes = get_post_cached(rqstp);
 
     return &result;
 }
