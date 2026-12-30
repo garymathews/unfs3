@@ -60,6 +60,21 @@ struct dir_cursor {
 
 static struct dir_cursor cursor;
 
+/* Keep the low bits for the ordinal, including for 32-bit clients. */
+static cookie3 dir_generation(void)
+{
+    uint32 stamp = st_cache.st_mtime;
+
+#if defined(__linux__) && !defined(AFS_SUPPORT)
+    stamp ^= st_cache.st_mtim.tv_nsec;
+#elif defined(__APPLE__) && !defined(AFS_SUPPORT)
+    stamp ^= st_cache.st_mtimespec.tv_nsec;
+#endif
+    if (opt_32_bit_truncate)
+        return (cookie3)(stamp & 0xfff) << 20;
+    return (cookie3)stamp << 32;
+}
+
 static int resume_dir(const char *path, cookie3 position)
 {
     if (!cursor.stream || !position || cursor.position != position ||
@@ -127,27 +142,17 @@ nfsstat3 read_dir(const char *path, const READDIRPLUS3args *args,
     backend_statstruct buf;
     struct dirent *this;
     cookie3 cookie = args->cookie;
-    cookie3 upper;
+    cookie3 mask = opt_32_bit_truncate ? 0xfffffULL : 0xffffffffULL;
+    cookie3 generation = dir_generation();
     count3 count = args->maxcount;
     count3 dircount = args->dircount;
     count3 i = 0;
     int res;
 
-    /* check upper part of cookie */
-    if(opt_32_bit_truncate) {
-        upper = cookie & 0xFFF00000ULL;
-    } else {
-        upper = cookie & 0xFFFFFFFF00000000ULL;
-    }
-    if (cookie != 0 && upper != rcookie) {
-        /* ignore cookie if unexpected so we restart from the beginning */
+    /* Only changes to this directory should invalidate its positions. */
+    if (cookie && (cookie & ~mask) != generation)
         cookie = 0;
-    }
-    if(opt_32_bit_truncate) {
-        cookie &= 0xFFFFFULL;
-    } else {
-        cookie &= 0xFFFFFFFFULL;
-    }
+    cookie &= mask;
 
     if (count > READDIR_TCP_SIZE)
         count = READDIR_TCP_SIZE;
@@ -218,7 +223,7 @@ nfsstat3 read_dir(const char *path, const READDIRPLUS3args *args,
             id = (id >> 32) ^ (id & 0xffffffff);
 
         memcpy(name, this->d_name, len + 1);
-        cookie = ++cursor.position | rcookie;
+        cookie = ++cursor.position | generation;
         if (plus) {
             extended[i].name = name;
             extended[i].fileid = id;

@@ -67,9 +67,6 @@
 /* write verifier */
 writeverf3 wverf;
 
-/* readdir cookie */
-cookie3 rcookie = 0;
-
 /* options and default values */
 static int cache_entries = 16384;
 int opt_detach = TRUE;
@@ -1126,23 +1123,6 @@ void regenerate_write_verifier(void)
     *(wverf + 0) = (uint32) getpid();
     *(wverf + 0) ^= rand();
     *(wverf + 4) = (uint32) time(NULL);
-}
-
-/*
- * Change readdir cookie value
- */
-void change_readdir_cookie(void)
-{
-    if(opt_32_bit_truncate) {
-        rcookie = rcookie >> 20;
-        ++rcookie;
-        rcookie &= 0xFFF;
-        rcookie = rcookie << 20;
-    } else {
-        rcookie = rcookie >> 32;
-        ++rcookie;
-        rcookie = rcookie << 32;
-    }
 }
 
 /*
