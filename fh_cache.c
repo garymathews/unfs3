@@ -42,8 +42,8 @@ static int capacity;
 
 /* statistics */
 int fh_cache_max = 0;
-int fh_cache_use = 0;
-int fh_cache_hit = 0;
+unsigned long long fh_cache_use = 0;
+unsigned long long fh_cache_hit = 0;
 
 void fh_cache_init(int entries)
 {

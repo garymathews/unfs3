@@ -75,6 +75,9 @@ writeverf3 wverf;
 
 /* options and default values */
 static int cache_entries = 16384;
+#ifndef WIN32
+static int opt_profile = FALSE;
+#endif
 int opt_detach = TRUE;
 char *opt_exports = "/etc/exports";
 int opt_cluster = FALSE;
@@ -248,6 +251,9 @@ static void parse_options(int argc, char **argv)
 #ifdef __linux__
         "j:"
 #endif
+#ifndef WIN32
+        "P"
+#endif
         "3bcC:de:hH:l:m:n:prstTuwi:";
 
 #if defined(WIN32) || defined(AFS_SUPPORT)
@@ -287,6 +293,11 @@ static void parse_options(int argc, char **argv)
 #endif
                 opt_exports = optarg;
                 break;
+#ifndef WIN32
+            case 'P':
+                opt_profile = TRUE;
+                break;
+#endif
 #ifdef __linux__
             case 'j':
 #endif
@@ -314,6 +325,9 @@ static void parse_options(int argc, char **argv)
                 printf("\t-H <count>  filehandle cache entries (default 16384)\n");
 #ifdef __linux__
                 printf("\t-j <count>  TCP workers (default 1, requires -s -t and separate ports)\n");
+#endif
+#ifndef WIN32
+                printf("\t-P          collect per-operation statistics for SIGUSR1\n");
 #endif
                 printf("\t-u          use unprivileged port for services\n");
                 printf("\t-d          do not detach from terminal\n");
@@ -406,6 +420,40 @@ static void parse_options(int argc, char **argv)
 }
 
 #ifndef WIN32
+struct op_stats {
+    unsigned long long calls, misses, total_ns, max_ns;
+};
+
+static struct op_stats stats[NFSPROC3_COMMIT + 1];
+
+static unsigned long long monotonic_ns(void)
+{
+    struct timespec now;
+
+    clock_gettime(CLOCK_MONOTONIC, &now);
+    return now.tv_sec * 1000000000ULL + now.tv_nsec;
+}
+
+static void log_op_stats(void)
+{
+    static const char *const names[] = {
+        "NULL", "GETATTR", "SETATTR", "LOOKUP", "ACCESS", "READLINK",
+        "READ", "WRITE", "CREATE", "MKDIR", "SYMLINK", "MKNOD", "REMOVE",
+        "RMDIR", "RENAME", "LINK", "READDIR", "READDIRPLUS", "FSSTAT",
+        "FSINFO", "PATHCONF", "COMMIT"
+    };
+
+    for (int i = 0; i <= NFSPROC3_COMMIT; i++) {
+        const struct op_stats *op = &stats[i];
+
+        if (op->calls)
+            logmsg(LOG_INFO, "pid %ld %s calls %llu fh misses %llu "
+                   "mean %.2f us max %.2f us", (long)getpid(), names[i],
+                   op->calls, op->misses, op->total_ns / 1000.0 / op->calls,
+                   op->max_ns / 1000.0);
+    }
+}
+
 static volatile sig_atomic_t shutdown_signal;
 static volatile sig_atomic_t reload_exports;
 static volatile sig_atomic_t show_stats;
@@ -473,13 +521,15 @@ void daemon_exit(int error)
 
     if (error == SIGUSR1) {
         if (fh_cache_use > 0)
-            logmsg(LOG_INFO, "fh entries %i access %i hit %i miss %i",
+            logmsg(LOG_INFO, "fh entries %i access %llu hit %llu miss %llu",
                    fh_cache_max, fh_cache_use, fh_cache_hit,
                    fh_cache_use - fh_cache_hit);
         else
             logmsg(LOG_INFO, "fh cache unused");
         logmsg(LOG_INFO, "Open file descriptors: read %i, write %i",
                fd_cache_readers, fd_cache_writers);
+        if (opt_profile)
+            log_op_stats();
         return;
     }
 #endif				       /* WIN32 */
@@ -708,7 +758,23 @@ static void nfs3_program_3(struct svc_req *rqstp, register SVCXPRT * transp)
         svcerr_decode(transp);
         return;
     }
+#ifndef WIN32
+    unsigned long long start = opt_profile ? monotonic_ns() : 0;
+    unsigned long long misses = fh_cache_use - fh_cache_hit;
+#endif
     result = (*local) ((char *) &argument, rqstp);
+#ifndef WIN32
+    if (opt_profile) {
+        struct op_stats *op = &stats[rqstp->rq_proc];
+        unsigned long long elapsed = monotonic_ns() - start;
+
+        op->calls++;
+        op->misses += fh_cache_use - fh_cache_hit - misses;
+        op->total_ns += elapsed;
+        if (elapsed > op->max_ns)
+            op->max_ns = elapsed;
+    }
+#endif
     if (result != NULL &&
         !svc_sendreply(transp, (xdrproc_t) _xdr_result, result)) {
         svcerr_systemerr(transp);

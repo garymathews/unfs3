@@ -9,8 +9,8 @@
 
 /* statistics */
 extern int fh_cache_max;
-extern int fh_cache_use;
-extern int fh_cache_hit;
+extern unsigned long long fh_cache_use;
+extern unsigned long long fh_cache_hit;
 
 void fh_cache_init(int entries);
 

@@ -98,6 +98,12 @@ and different NFS and MOUNT ports. Each worker has its own caches.
 Workers commit unstable writes before replying because another worker
 may receive the corresponding COMMIT. This can slow write-heavy workloads.
 .TP
+.B \-P
+Collect per-operation NFS statistics on Unix. Disabled by default.
+Send SIGUSR1 to report each worker's cumulative call count, filehandle
+cache misses and mean and maximum handler time in microseconds.
+Timing excludes RPC decoding and reply transmission.
+.TP
 .B \-u
 Use an unprivileged port for NFS and MOUNT service. Normally,
 .B unfsd
