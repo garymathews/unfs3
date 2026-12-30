@@ -343,19 +343,18 @@ READ3res *nfsproc3_read_3_svc(READ3args * argp, struct svc_req * rqstp)
     if (result.status == NFS3_OK) {
         fd = fd_open(path, argp->file, UNFS3_FD_READ, TRUE);
         if (fd != -1) {
-            /* read one more to check for eof */
-            res = backend_pread(fd, buf, argp->count + 1, (off64_t)argp->offset);
+            /* Probe only at a possible EOF, keeping interior reads aligned. */
+            uint64 size = st_cache.st_size;
+            int probe = argp->offset >= size || argp->count >= size - argp->offset;
 
-            /* eof if we could not read one more */
-            result.READ3res_u.resok.eof = (res <= (int64) argp->count);
+            res = backend_pread(fd, buf, argp->count + probe,
+                                (off64_t)argp->offset);
+            result.READ3res_u.resok.eof = res < (int)argp->count + probe;
+            if (res > (int)argp->count)
+                res = argp->count;
 
-            /* close for real when hitting eof */
-            if (result.READ3res_u.resok.eof)
-                fd_close(fd, UNFS3_FD_READ, FD_CLOSE_REAL);
-            else {
-                fd_close(fd, UNFS3_FD_READ, FD_CLOSE_VIRT);
-                res--;
-            }
+            fd_close(fd, UNFS3_FD_READ, result.READ3res_u.resok.eof ?
+                     FD_CLOSE_REAL : FD_CLOSE_VIRT);
 
             if (res >= 0) {
                 result.READ3res_u.resok.count = res;
