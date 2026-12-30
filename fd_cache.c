@@ -10,6 +10,10 @@
 #include <sys/types.h>
 #include <sys/stat.h>
 #include <rpc/rpc.h>
+#ifdef HAVE_AIO_FSYNC
+#include <aio.h>
+#include <string.h>
+#endif
 #include <errno.h>
 #include <fcntl.h>
 #include <limits.h>
@@ -79,6 +83,27 @@ typedef struct {
 static fd_cache_t fd_cache[FD_ENTRIES];
 static int buckets[FD_ENTRIES];
 static int first_free;
+
+#ifdef HAVE_AIO_FSYNC
+/* Each request owns its descriptor until aio_return consumes the result. */
+static struct aiocb writeback[FD_ENTRIES];
+static int flushing[FD_ENTRIES];
+
+static int finish_writeback(int idx)
+{
+    const struct aiocb *request = &writeback[idx];
+    int error;
+
+    while ((error = aio_error(request)) == EINPROGRESS)
+        aio_suspend(&request, 1, NULL);
+    flushing[idx] = FALSE;
+    if (aio_return(&writeback[idx]) == -1) {
+        errno = error;
+        return -1;
+    }
+    return 0;
+}
+#endif
 
 static int bucket(uint32 dev, uint64 ino, int kind)
 {
@@ -153,7 +178,12 @@ static int fd_cache_del(int idx, int keep_on_error)
         if (fd_cache[idx].kind == UNFS3_FD_WRITE) {
             /* sync file data if writing descriptor */
             fd_cache_writers--;
-            res1 = backend_fsync(fd_cache[idx].fd);
+#ifdef HAVE_AIO_FSYNC
+            if (flushing[idx])
+                res1 = finish_writeback(idx);
+            else
+#endif
+                res1 = backend_fsync(fd_cache[idx].fd);
         } else {
             fd_cache_readers--;
             res1 = 0;
@@ -249,6 +279,14 @@ int fd_open(const char *path, nfs_fh3 nfh, int kind, stable_how stable,
     idx = idx_by_fh(&fh, kind);
     *slot = idx;
 
+#ifdef HAVE_AIO_FSYNC
+    /* Finish an idle flush before opening this file for another write. */
+    if (idx != -1 && flushing[idx]) {
+        if (fd_cache_del(idx, FALSE) == -1)
+            return -1;
+        *slot = idx = -1;
+    }
+#endif
     if (idx != -1) {
         if (fd_cache[idx].fd == -1) {
             /* pending error, report to client and remove from cache */
@@ -391,6 +429,22 @@ void fd_cache_close_inactive(void)
         /* Check for inactive open fds */
         if (fd_cache[i].use && fd_cache[i].fd != -1 &&
             fd_cache[i].use + INACTIVE_TIMEOUT < now) {
+#ifdef HAVE_AIO_FSYNC
+            if (flushing[i]) {
+                if (aio_error(&writeback[i]) == EINPROGRESS)
+                    continue;
+            } else if (opt_singleuser && fd_cache[i].kind == UNFS3_FD_WRITE) {
+                struct aiocb *request = &writeback[i];
+
+                memset(request, 0, sizeof(*request));
+                request->aio_fildes = fd_cache[i].fd;
+                request->aio_sigevent.sigev_notify = SIGEV_NONE;
+                if (aio_fsync(O_SYNC, request) == 0) {
+                    flushing[i] = TRUE;
+                    continue;
+                }
+            }
+#endif
             fd_cache_del(i, TRUE);
         }
 

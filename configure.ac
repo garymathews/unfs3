@@ -23,6 +23,11 @@ esac
 AC_SYS_LARGEFILE
 AC_SEARCH_LIBS(xdr_int, nsl)
 AC_SEARCH_LIBS(socket, socket)
+AS_CASE([$host_os], [linux*], [
+    AC_SEARCH_LIBS([aio_fsync], [rt], [
+        AC_DEFINE([HAVE_AIO_FSYNC], [1], [Use asynchronous idle writeback])
+    ])
+])
 AC_CHECK_HEADERS(libproc.h,,,[#include <stdio.h>])
 AC_CHECK_HEADERS(mntent.h,,,[#include <stdio.h>])
 AC_CHECK_HEADERS(stdint.h,,,[#include <stdio.h>])
