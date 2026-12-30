@@ -43,6 +43,7 @@
  * 8 bytes fileid, 4 bytes name length, 8 bytes cookie, 4 byte value_follows
  */
 #define ENTRY_SIZE 24
+#define PADDED_SIZE(n) (((n) + 3) & ~3U)
 
 /* At least four bytes of padded name data per entry. */
 #define MAX_ENTRIES ((READDIR_TCP_SIZE - RESOK_SIZE) / (ENTRY_SIZE + 4))
@@ -75,7 +76,7 @@ static cookie3 dir_generation(void)
     return (cookie3)stamp << 32;
 }
 
-static int resume_dir(const char *path, cookie3 position)
+static int resume_dir(U(const char *path), cookie3 position)
 {
     if (!cursor.stream || !position || cursor.position != position ||
         cursor.dir.st_dev != st_cache.st_dev ||
@@ -94,7 +95,6 @@ static int resume_dir(const char *path, cookie3 position)
            cursor.dir.st_mtimespec.tv_nsec == st_cache.st_mtimespec.tv_nsec &&
            cursor.dir.st_ctimespec.tv_nsec == st_cache.st_ctimespec.tv_nsec;
 #else
-    (void) path;
     return FALSE;
 #endif
 }
@@ -106,27 +106,31 @@ static void close_dir(void)
     cursor.stream = NULL;
 }
 
-/* Both the attributes and the handle describe the same lstat result. */
-static void entry_info(entryplus3 *entry, nfs_fh3 parent, const char *path,
-                       backend_statstruct buf, char *storage, struct svc_req *req)
+/* Return the XDR size of the optional attributes and filehandle. */
+static size_t entry_info(entryplus3 *entry, nfs_fh3 parent, const char *path,
+                         backend_statstruct buf, char *storage,
+                         struct svc_req *req)
 {
+    nfs_fh3 *handle = &entry->name_handle.post_op_fh3_u.handle;
     unfs3_fh_t *fh;
     uint32 gen;
 
     entry->name_handle.handle_follows = FALSE;
     entry->name_attributes.attributes_follow = FALSE;
     if (!strcmp(entry->name, ".") || !strcmp(entry->name, ".."))
-        return;
+        return 8;               /* two flags only */
 
     fix_dir_times(path, &buf);
     entry->name_attributes = get_post_buf(buf, req);
     gen = backend_get_gen(buf, FD_NONE, path);
     fh = fh_extend(parent, buf.st_dev, buf.st_ino, gen);
-    if (fh) {
-        entry->name_handle.post_op_fh3_u.handle = fh_encode(fh, storage);
-        entry->name_handle.handle_follows = TRUE;
-        fh_cache_add(buf.st_dev, buf.st_ino, path);
-    }
+    if (!fh)
+        return 88 + 4;          /* attributes and absent handle */
+
+    *handle = fh_encode(fh, storage);
+    entry->name_handle.handle_follows = TRUE;
+    fh_cache_add(buf.st_dev, buf.st_ino, path);
+    return 88 + 8 + PADDED_SIZE(handle->data.data_len);
 }
 
 /* READDIR and READDIRPLUS share the same cookies and directory order. */
@@ -184,7 +188,7 @@ nfsstat3 read_dir(const char *path, const READDIRPLUS3args *args,
     this = cursor.next;
     while (this && i < MAX_ENTRIES) {
         size_t len = strlen(this->d_name);
-        size_t size = ENTRY_SIZE + ((len + 3) & ~3U);
+        size_t size = ENTRY_SIZE + PADDED_SIZE(len);
         /* Reserve 88 bytes for attributes, 8 for handle flag and length. */
         size_t extra = plus ? 88 + 8 + FH_MAXBUF : 0;
         fileid3 id;
@@ -235,7 +239,8 @@ nfsstat3 read_dir(const char *path, const READDIRPLUS3args *args,
                 extended[i].name_attributes.attributes_follow = FALSE;
                 extended[i].name_handle.handle_follows = FALSE;
             } else
-                entry_info(&extended[i], args->dir, scratch, buf, handles[i], req);
+                extra = entry_info(&extended[i], args->dir, scratch, buf,
+                                   handles[i], req);
         } else {
             entries[i].name = name;
             entries[i].fileid = id;
