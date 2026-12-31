@@ -153,7 +153,16 @@ post_op_attr get_post_buf(backend_statstruct buf, struct svc_req * req)
         unsigned int req_uid = 0;
         unsigned int req_gid = 0;
         struct authunix_parms *auth = (struct authunix_parms *) req->rq_clntcred;
-        uid_t ruid = backend_getuid();
+        static uid_t ruid;
+        static gid_t rgid;
+        static int initialized;
+
+        /* The server's real IDs are fixed in single-user mode. */
+        if (!initialized) {
+            ruid = backend_getuid();
+            rgid = backend_getgid();
+            initialized = TRUE;
+        }
 
         if (req->rq_cred.oa_flavor == AUTH_UNIX) {
             req_uid = auth->aup_uid;
@@ -165,7 +174,7 @@ post_op_attr get_post_buf(backend_statstruct buf, struct svc_req * req)
         else
             result.post_op_attr_u.attributes.uid = 0;
 
-        if ((buf.st_gid == backend_getgid()) || (ruid == 0))
+        if ((buf.st_gid == rgid) || (ruid == 0))
             result.post_op_attr_u.attributes.gid = req_gid;
         else
             result.post_op_attr_u.attributes.gid = 0;
