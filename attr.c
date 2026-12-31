@@ -349,58 +349,51 @@ static nfsstat3 apply_time(const char *path, int fd,
     return NFS3_OK;
 }
 
-/* Use the open object where possible and preserve untouched timestamps. */
-static nfsstat3 set_time(const char *path, int fd, backend_statstruct buf,
-                         sattr3 attr)
+/* Modern Unix timestamp APIs preserve omitted fields in the kernel. */
+nfsstat3 set_object_time(const char *path, int fd, sattr3 attr)
 {
-    struct timespec stamps[2];
+    struct timespec stamps[2] = {0};
     time_how how[2] = {attr.atime.set_it, attr.mtime.set_it};
     const nfstime3 *value[2] = {&attr.atime.set_atime_u.atime,
-                                &attr.mtime.set_mtime_u.mtime
-                               };
-    time_t now = time(NULL);
+                                &attr.mtime.set_mtime_u.mtime};
+    nfsstat3 status = check_time(attr);
+    mode_t mode = 0;
     int i;
 
+    if (status != NFS3_OK)
+        return status;
     if (how[0] == DONT_CHANGE && how[1] == DONT_CHANGE)
         return NFS3_OK;
 
+#if defined(WIN32) || !HAVE_FUTIMENS || !HAVE_UTIMENSAT
+    backend_statstruct buf;
+    time_t now = time(NULL);
+    int res = fd >= 0 ? backend_fstat(fd, &buf) : backend_lstat(path, &buf);
+
+    if (res == -1)
+        return setattr_err();
+    mode = buf.st_mode;
     stamps[0].tv_sec = buf.st_atime;
     stamps[0].tv_nsec = backend_atime_nsec(buf);
     stamps[1].tv_sec = buf.st_mtime;
     stamps[1].tv_nsec = backend_mtime_nsec(buf);
+#endif
     for (i = 0; i < 2; i++) {
         if (how[i] == SET_TO_CLIENT_TIME) {
             stamps[i].tv_sec = value[i]->seconds;
             stamps[i].tv_nsec = value[i]->nseconds;
-        } else if (how[i] == SET_TO_SERVER_TIME) {
+        }
+#if HAVE_FUTIMENS && HAVE_UTIMENSAT && !defined(WIN32)
+        else
+            stamps[i].tv_nsec = how[i] == DONT_CHANGE ? UTIME_OMIT : UTIME_NOW;
+#else
+        else if (how[i] == SET_TO_SERVER_TIME) {
             stamps[i].tv_sec = now;
             stamps[i].tv_nsec = 0;
         }
-#if HAVE_FUTIMENS && HAVE_UTIMENSAT && !defined(WIN32)
-        if (how[i] == DONT_CHANGE)
-            stamps[i].tv_nsec = UTIME_OMIT;
-        else if (how[i] == SET_TO_SERVER_TIME)
-            stamps[i].tv_nsec = UTIME_NOW;
 #endif
     }
-    return apply_time(path, fd, stamps, buf.st_mode);
-}
-
-/* Refresh metadata before applying times, including after a truncate. */
-nfsstat3 set_object_time(const char *path, int fd, sattr3 attr)
-{
-    backend_statstruct buf;
-    nfsstat3 status = check_time(attr);
-    int res;
-
-    if (status != NFS3_OK)
-        return status;
-    if (attr.atime.set_it == DONT_CHANGE && attr.mtime.set_it == DONT_CHANGE)
-        return NFS3_OK;
-    res = fd >= 0 ? backend_fstat(fd, &buf) : backend_lstat(path, &buf);
-    if (res == -1)
-        return setattr_err();
-    return set_time(path, fd, buf, attr);
+    return apply_time(path, fd, stamps, mode);
 }
 
 /*
