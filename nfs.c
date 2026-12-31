@@ -22,6 +22,7 @@
 #include <fcntl.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <stddef.h>
 #include <string.h>
 #include <unistd.h>
 #include <utime.h>
@@ -748,7 +749,12 @@ static int mksocket(const char *path, mode_t mode)
     int res, sock;
     struct sockaddr_un addr;
 
+    if (strlen(path) >= sizeof(addr.sun_path)) {
+        errno = ENAMETOOLONG;
+        return -1;
+    }
     sock = socket(PF_UNIX, SOCK_STREAM, 0);
+    memset(&addr, 0, sizeof(addr));
     addr.sun_family = AF_UNIX;
     strcpy(addr.sun_path, path);
     res = sock;
@@ -756,7 +762,7 @@ static int mksocket(const char *path, mode_t mode)
         umask(~mode);
         res =
             bind(sock, (struct sockaddr *) &addr,
-                 sizeof(addr.sun_family) + strlen(addr.sun_path));
+                 offsetof(struct sockaddr_un, sun_path) + strlen(addr.sun_path) + 1);
         umask(0);
         close(sock);
     }
