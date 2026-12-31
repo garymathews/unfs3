@@ -502,6 +502,12 @@ static void add_option(const char *opt)
                 cur_host.options |= OPT_INSECURE;
         else if (strcmp(opt,"secure") == 0)
                 cur_host.options &= ~OPT_INSECURE;
+        else if (strcmp(opt,"create_mode_0777") == 0)
+                cur_host.options = (cur_host.options & ~OPT_CREATE_MODE) |
+                                   OPT_CREATE_MODE_0777;
+        else if (strcmp(opt,"create_mode_0666") == 0)
+                cur_host.options = (cur_host.options & ~OPT_CREATE_MODE) |
+                                   OPT_CREATE_MODE_0666;
         else
                 logmsg(LOG_WARNING, "Warning: Unknown exports option `%s' ignored",
                         opt);
@@ -937,12 +943,14 @@ nfsstat3 exports_compat(const char *path, struct svc_req *rqstp)
         prev_anonuid = last_anonuid;
         prev_anongid = last_anongid;
 
-        if (exports_options(path, rqstp, NULL, NULL) == prev &&
+        if (exports_options(path, rqstp, NULL, NULL) == -1)
+                return NFS3ERR_ACCES;
+
+        if ((exports_opts & ~OPT_CREATE_MODE) ==
+            (prev & ~OPT_CREATE_MODE) &&
             last_anonuid == prev_anonuid &&
             last_anongid == prev_anongid)
                 return NFS3_OK;
-        else if (exports_opts == -1)
-                return NFS3ERR_ACCES;
         else
                 return NFS3ERR_XDEV;
 }

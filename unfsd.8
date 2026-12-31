@@ -313,6 +313,15 @@ Allow only read access on the exported directory. When this option
 is present, clients are not allowed to modify files and directories
 on the server. This option is enabled by default.
 .TP
+.B create_mode_0777
+Use mode 0777 for new regular files and directories created by this
+client. The underlying filesystem applies its normal creation rules,
+including inherited ACLs. Clients may change permissions after creation.
+.TP
+.B create_mode_0666
+Use mode 0666 for new regular files and mode 0777 for new directories.
+If both creation mode options are specified, the last one takes effect.
+.TP
 .B anonuid/anongid
 Sets the uid and gid for anonymous mounts for this share - by default the
 uid for nobody will be used, but using these options you can change this

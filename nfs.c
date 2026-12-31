@@ -557,8 +557,16 @@ CREATE3res *nfsproc3_create_3_svc(CREATE3args * argp, struct svc_req * rqstp)
     }
 
     /* Try to open the file */
-    if (result.status == NFS3_OK)
-        fd = backend_open_create(obj, flags, create_mode(new_attr));
+    if (result.status == NFS3_OK) {
+        mode_t mode = create_mode(new_attr);
+
+        if (exports_opts & OPT_CREATE_MODE_0777)
+            mode = S_IRWXU | S_IRWXG | S_IRWXO;
+        else if (exports_opts & OPT_CREATE_MODE_0666)
+            mode = S_IRUSR | S_IWUSR | S_IRGRP | S_IWGRP | S_IROTH | S_IWOTH;
+
+        fd = backend_open_create(obj, flags, mode);
+    }
 
     if (fd != -1) {
         /* Successful open */
@@ -657,7 +665,9 @@ MKDIR3res *nfsproc3_mkdir_3_svc(MKDIR3args * argp, struct svc_req * rqstp)
     result.status = check_write_name(result.status, obj);
 
     if (result.status == NFS3_OK) {
-        res = backend_mkdir(obj, create_mode(argp->attributes));
+        res = backend_mkdir(obj, (exports_opts & OPT_CREATE_MODE) ?
+                            (S_IRWXU | S_IRWXG | S_IRWXO) :
+                            create_mode(argp->attributes));
         if (res == -1)
             result.status = mkdir_err();
         else {
