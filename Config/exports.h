@@ -37,6 +37,7 @@ extern unsigned char password[PASSWORD_MAXLEN+1];
 int		exports_parse(void);
 int		exports_options(const char *path, struct svc_req *rqstp, char **password, uint32 *fsid);
 int             export_point(const char *path);
+int             exports_same_device(uint64 dev);
 char            *export_point_from_fsid(uint32 fsid);
 nfsstat3	exports_compat(const char *path, struct svc_req *rqstp);
 nfsstat3	exports_rw(void);

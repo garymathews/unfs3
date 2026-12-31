@@ -17,6 +17,7 @@
 #ifdef WIN32
 #include "winsupport.h"
 #else
+#include <sys/stat.h>
 #include <netdb.h>
 #include <syslog.h>
 #include <unistd.h>
@@ -827,6 +828,20 @@ int exports_opts = -1;
 const char *export_path = NULL; 
 uint32 export_fsid = 0;
 uint32 export_password_hash = 0;
+static int export_stat_valid;
+
+/* Reuse the root device only until the next export selection. */
+int exports_same_device(uint64 dev)
+{
+        static backend_statstruct root;
+
+        if (!export_stat_valid) {
+                if (!export_path || backend_lstat(export_path, &root) == -1)
+                        return FALSE;
+                export_stat_valid = TRUE;
+        }
+        return dev == (uint64)root.st_dev;
+}
 
 /*
  * given a path, return client's effective options
@@ -840,6 +855,7 @@ int exports_options(const char *path, struct svc_req *rqstp,
 
         exports_opts = -1;
         export_path = NULL;
+        export_stat_valid = FALSE;
         export_fsid = 0;
         last_anonuid = ANON_NOTSPECIAL;
         last_anongid = ANON_NOTSPECIAL;

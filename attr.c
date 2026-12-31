@@ -191,17 +191,9 @@ post_op_attr get_post_buf(backend_statstruct buf, struct svc_req * req)
     result.post_op_attr_u.attributes.rdev.specdata2 = buf.st_rdev & 0xFF;
     result.post_op_attr_u.attributes.fsid = buf.st_dev;
 
-    /* If this is a removable export point, we should return the preset fsid
-       for all objects which resides in the same file system as the exported
-       directory */
-    if (exports_opts & OPT_REMOVABLE) {
-        backend_statstruct epbuf;
-
-        if (backend_lstat(export_path, &epbuf) != -1 &&
-            buf.st_dev == epbuf.st_dev) {
-            result.post_op_attr_u.attributes.fsid = export_fsid;
-        }
-    }
+    /* Removable exports use their preset fsid on the root device. */
+    if ((exports_opts & OPT_REMOVABLE) && exports_same_device(buf.st_dev))
+        result.post_op_attr_u.attributes.fsid = export_fsid;
 
     /* Always truncate fsid to a 32-bit value, even though the fsid is
        defined as a uint64. We only use 32-bit variables for
