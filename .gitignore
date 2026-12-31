@@ -15,3 +15,5 @@ unfsd.exe
 /tests/fail-times.so
 
 /build*/
+
+.DS_Store

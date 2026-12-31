@@ -71,6 +71,32 @@ to append dependency information to the Makefile, so that make
 knows which files depend on each other and recompiles all the
 necessary files on changes.
 
+
+## Building and testing in Docker
+
+The Docker image contains the Debian 13 compiler toolchain, built server,
+installed binaries and manuals, and protocol regression tests. Building the
+image runs the tests as an unprivileged user. No privileged container,
+rpcbind service, kernel NFS mount, or published ports are needed.
+
+    docker build -t unfs3-build:local .
+    docker run --rm unfs3-build:local
+
+The default platform follows the Docker host. For an amd64 Proxmox container
+when building on an ARM Mac, select the target explicitly:
+
+    docker build --platform linux/amd64 -t unfs3-build:amd64 .
+
+To extract the installed build without running an NFS service:
+
+    docker create --name unfs3-artifacts unfs3-build:amd64
+    docker cp unfs3-artifacts:/home/builder/unfs3/. ./unfs3-install
+    docker rm unfs3-artifacts
+
+The extracted binary needs the matching architecture and libtirpc runtime
+libraries on the destination. The image is a build/test environment; it
+does not automatically replace a running server.
+
 ## Timestamp regression tests
 
 After a native build, run `make check` as a non-root user. The tests launch

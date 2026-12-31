@@ -111,6 +111,8 @@ unfs3-$(VERSION).tar.gz:
 	#
 	#
 	tar zcf unfs3-$(VERSION).tar.gz \
+	 unfs3-$(VERSION)/Dockerfile \
+	 unfs3-$(VERSION)/.dockerignore \
 	 unfs3-$(VERSION)/tests/create-times.c \
 	 unfs3-$(VERSION)/tests/fail-times.c \
 	 unfs3-$(VERSION)/CREDITS \
