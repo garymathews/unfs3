@@ -785,31 +785,19 @@ static int is_equal_addr(const struct in6_addr *a,
                          const struct in6_addr *b,
                          unsigned prefix)
 {
-        unsigned byte, bit;
-        uint32_t mask[4], masked_a[4], masked_b[4];
+        unsigned bytes = prefix / 8;
+        unsigned bits = prefix % 8;
 
-        mask[0] = mask[1] = mask[2] = mask[3] = 0;
+        if (bytes >= sizeof(a->s6_addr))
+                return memcmp(a, b, sizeof(*a)) == 0;
+        if (memcmp(a->s6_addr, b->s6_addr, bytes) != 0)
+                return FALSE;
+        if (!bits)
+                return TRUE;
 
-        for (byte = 0;byte < 4;byte++) {
-                for (bit = 0;bit < 32;bit++) {
-                        if (((byte * 32) + bit) >= prefix)
-                                break;
-
-                        mask[byte] |= htonl(1 << (31 - bit));
-                }
-        }
-
-        assert(sizeof(struct in6_addr) == sizeof(uint32_t[4]));
-
-        memcpy(&masked_a, a, sizeof(struct in6_addr));
-        memcpy(&masked_b, b, sizeof(struct in6_addr));
-
-        for (byte = 0;byte < 4;byte++) {
-                masked_a[byte] &= mask[byte];
-                masked_b[byte] &= mask[byte];
-        }
-
-        return memcmp(masked_a, masked_b, sizeof(uint32_t[4])) == 0;
+        /* Compare only the high bits of the last partial byte. */
+        return (a->s6_addr[bytes] >> (8 - bits)) ==
+               (b->s6_addr[bytes] >> (8 - bits));
 }
 
 /*
