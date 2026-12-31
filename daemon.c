@@ -178,6 +178,9 @@ int get_socket_type(struct svc_req *rqstp)
     int v, res;
     socklen_t l;
 
+    if (opt_tcponly)
+        return SOCK_STREAM;
+
     l = sizeof(v);
 
     res = getsockopt(rqstp->rq_xprt->xp_fd, SOL_SOCKET, SO_TYPE, (void*)&v, &l);
