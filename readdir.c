@@ -59,7 +59,7 @@ struct dir_cursor {
     backend_statstruct dir;
 };
 
-static struct dir_cursor cursor;
+#define DIR_CURSORS 4
 
 /* Keep the low bits for the ordinal, including for 32-bit clients. */
 static cookie3 dir_generation(void)
@@ -76,34 +76,35 @@ static cookie3 dir_generation(void)
     return (cookie3)stamp << 32;
 }
 
-static int resume_dir(U(const char *path), cookie3 position)
+static int resume_dir(const struct dir_cursor *cursor, U(const char *path),
+                      cookie3 position)
 {
-    if (!cursor.stream || !position || cursor.position != position ||
-        cursor.dir.st_dev != st_cache.st_dev ||
-        cursor.dir.st_ino != st_cache.st_ino ||
-        cursor.dir.st_mtime != st_cache.st_mtime ||
-        cursor.dir.st_ctime != st_cache.st_ctime)
+    if (!cursor->stream || !position || cursor->position != position ||
+        cursor->dir.st_dev != st_cache.st_dev ||
+        cursor->dir.st_ino != st_cache.st_ino ||
+        cursor->dir.st_mtime != st_cache.st_mtime ||
+        cursor->dir.st_ctime != st_cache.st_ctime)
         return FALSE;
 
 #if defined(__linux__) && !defined(AFS_SUPPORT)
-    if (cursor.dir.st_mtim.tv_nsec != st_cache.st_mtim.tv_nsec ||
-        cursor.dir.st_ctim.tv_nsec != st_cache.st_ctim.tv_nsec)
+    if (cursor->dir.st_mtim.tv_nsec != st_cache.st_mtim.tv_nsec ||
+        cursor->dir.st_ctim.tv_nsec != st_cache.st_ctim.tv_nsec)
         return FALSE;
     return faccessat(AT_FDCWD, path, R_OK, AT_EACCESS) == 0;
 #elif defined(__APPLE__) && !defined(AFS_SUPPORT)
     return opt_singleuser &&
-           cursor.dir.st_mtimespec.tv_nsec == st_cache.st_mtimespec.tv_nsec &&
-           cursor.dir.st_ctimespec.tv_nsec == st_cache.st_ctimespec.tv_nsec;
+           cursor->dir.st_mtimespec.tv_nsec == st_cache.st_mtimespec.tv_nsec &&
+           cursor->dir.st_ctimespec.tv_nsec == st_cache.st_ctimespec.tv_nsec;
 #else
     return FALSE;
 #endif
 }
 
-static void close_dir(void)
+static void close_dir(struct dir_cursor *cursor)
 {
-    if (cursor.stream)
-        backend_closedir(cursor.stream);
-    cursor.stream = NULL;
+    if (cursor->stream)
+        backend_closedir(cursor->stream);
+    cursor->stream = NULL;
 }
 
 /* Return the XDR size of the optional attributes and filehandle. */
@@ -137,6 +138,9 @@ static size_t entry_info(entryplus3 *entry, nfs_fh3 parent, const char *path,
 nfsstat3 read_dir(const char *path, const READDIRPLUS3args *args,
                   struct svc_req *req, dirlist3 *plain, dirlistplus3 *plus)
 {
+    static struct dir_cursor cursors[DIR_CURSORS];
+    static unsigned int victim;
+    struct dir_cursor *cursor = NULL;
     static entry3 entries[MAX_ENTRIES];
     static entryplus3 extended[MAX_ENTRIES];
     static char handles[MAX_ENTRIES][FH_MAXBUF];
@@ -166,26 +170,38 @@ nfsstat3 read_dir(const char *path, const READDIRPLUS3args *args,
         return NFS3ERR_TOOSMALL;
     count -= RESOK_SIZE;
 
-    if (!resume_dir(path, cookie)) {
-        close_dir();
-        cursor.stream = backend_opendir(path);
-        if (!cursor.stream) {
+    /* Keep interleaved walks independent. Reuse free slots before eviction. */
+    for (int slot = 0; slot < DIR_CURSORS; slot++) {
+        if (resume_dir(&cursors[slot], path, cookie)) {
+            cursor = &cursors[slot];
+            break;
+        }
+        if (!cursors[slot].stream)
+            cursor = &cursors[slot];
+    }
+    if (!cursor) {
+        cursor = &cursors[victim++ % DIR_CURSORS];
+        close_dir(cursor);
+    }
+    if (!cursor->stream) {
+        cursor->stream = backend_opendir(path);
+        if (!cursor->stream) {
             if (!(exports_opts & OPT_REMOVABLE) || !export_point(path))
                 return readdir_err();
             /* No media inserted. */
             this = NULL;
             goto done;
         }
-        cursor.dir = st_cache;
-        cursor.position = 0;
-        cursor.next = backend_readdir(cursor.stream);
-        while (cursor.next && cursor.position < cookie) {
-            cursor.next = backend_readdir(cursor.stream);
-            cursor.position++;
+        cursor->dir = st_cache;
+        cursor->position = 0;
+        cursor->next = backend_readdir(cursor->stream);
+        while (cursor->next && cursor->position < cookie) {
+            cursor->next = backend_readdir(cursor->stream);
+            cursor->position++;
         }
     }
 
-    this = cursor.next;
+    this = cursor->next;
     while (this && i < MAX_ENTRIES) {
         size_t len = strlen(this->d_name);
         size_t size = ENTRY_SIZE + PADDED_SIZE(len);
@@ -199,7 +215,7 @@ nfsstat3 read_dir(const char *path, const READDIRPLUS3args *args,
         if (size > dircount || size + extra > count) {
             if (i)
                 break;
-            close_dir();
+            close_dir(cursor);
             return NFS3ERR_TOOSMALL;
         }
 #if defined(__linux__) && !defined(AFS_SUPPORT)
@@ -212,13 +228,13 @@ nfsstat3 read_dir(const char *path, const READDIRPLUS3args *args,
             res = snprintf(scratch, sizeof(scratch), "%s/%s",
                            strcmp(path, "/") ? path : "", this->d_name);
             if (res < 0 || res >= (int)sizeof(scratch)) {
-                close_dir();
+                close_dir(cursor);
                 return NFS3ERR_IO;
             }
             if (backend_lstat(scratch, &buf) == -1) {
                 nfsstat3 status = readdir_err();
 
-                close_dir();
+                close_dir(cursor);
                 return status;
             }
             id = buf.st_ino;
@@ -227,7 +243,7 @@ nfsstat3 read_dir(const char *path, const READDIRPLUS3args *args,
             id = (id >> 32) ^ (id & 0xffffffff);
 
         memcpy(name, this->d_name, len + 1);
-        cookie = ++cursor.position | generation;
+        cookie = ++cursor->position | generation;
         if (plus) {
             extended[i].name = name;
             extended[i].fileid = id;
@@ -253,11 +269,11 @@ nfsstat3 read_dir(const char *path, const READDIRPLUS3args *args,
         i++;
         dircount -= size;
         count -= size + extra;
-        this = backend_readdir(cursor.stream);
+        this = backend_readdir(cursor->stream);
     }
-    cursor.next = this;
+    cursor->next = this;
     if (!this || (exports_opts & OPT_REMOVABLE))
-        close_dir();
+        close_dir(cursor);
 
   done:
     if (plus) {
