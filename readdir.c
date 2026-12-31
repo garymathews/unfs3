@@ -231,7 +231,13 @@ nfsstat3 read_dir(const char *path, const READDIRPLUS3args *args,
                 close_dir(cursor);
                 return NFS3ERR_IO;
             }
-            if (backend_lstat(scratch, &buf) == -1) {
+#if defined(__linux__) && !defined(AFS_SUPPORT)
+            res = fstatat(dirfd(cursor->stream), this->d_name, &buf,
+                          AT_SYMLINK_NOFOLLOW);
+#else
+            res = backend_lstat(scratch, &buf);
+#endif
+            if (res == -1) {
                 nfsstat3 status = readdir_err();
 
                 close_dir(cursor);
