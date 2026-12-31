@@ -72,12 +72,12 @@ static void unlink_entry(struct cache_entry *entry)
     entry->newer->older = entry->older;
 }
 
-static void mark_recent(struct cache_entry *entry)
+static void insert_before(struct cache_entry *entry, struct cache_entry *next)
 {
-    entry->older = lru.older;
-    entry->newer = &lru;
-    lru.older->newer = entry;
-    lru.older = entry;
+    entry->older = next->older;
+    entry->newer = next;
+    next->older->newer = entry;
+    next->older = entry;
 }
 
 static void discard_entry(struct cache_entry **link)
@@ -90,14 +90,14 @@ static void discard_entry(struct cache_entry **link)
     fh_cache_max--;
 }
 
-void fh_cache_add(uint32 dev, uint64 ino, const char *path)
+static void cache_add(uint32 dev, uint64 ino, const char *path, int recovered)
 {
     struct cache_entry **link = find_entry(dev, ino);
     struct cache_entry *entry = *link;
 
     if (entry && strcmp(entry->path, path) == 0) {
         unlink_entry(entry);
-        mark_recent(entry);
+        insert_before(entry, &lru);
         return;
     }
 
@@ -112,14 +112,24 @@ void fh_cache_add(uint32 dev, uint64 ino, const char *path)
         discard_entry(link);
     entry->next = *link;
     *link = entry;
-    mark_recent(entry);
     fh_cache_max++;
 
     if (fh_cache_max > capacity) {
         struct cache_entry *oldest = lru.newer;
 
         discard_entry(find_entry(oldest->dev, oldest->ino));
+        /* A scan just beyond capacity must not evict every upcoming hit. */
+        if (recovered) {
+            insert_before(entry, lru.newer);
+            return;
+        }
     }
+    insert_before(entry, &lru);
+}
+
+void fh_cache_add(uint32 dev, uint64 ino, const char *path)
+{
+    cache_add(dev, ino, path, FALSE);
 }
 
 static char *fh_cache_lookup(uint32 dev, uint64 ino)
@@ -138,7 +148,7 @@ static char *fh_cache_lookup(uint32 dev, uint64 ino)
     }
 
     unlink_entry(entry);
-    mark_recent(entry);
+    insert_before(entry, &lru);
     fix_dir_times(entry->path, &buf);
     st_cache_valid = TRUE;
     st_cache = buf;
@@ -232,7 +242,7 @@ char *fh_decomp(nfs_fh3 fh)
 
         if (result)
             /* add to cache for later use if resolution ok */
-            fh_cache_add(obj.dev, obj.ino, result);
+            cache_add(obj.dev, obj.ino, result, TRUE);
         else
             /* could not resolve in any way */
             st_cache_valid = FALSE;
