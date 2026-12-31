@@ -121,6 +121,30 @@ nfsstat3 cat_name(const char *path, const char *name, char *result)
     return NFS3_OK;
 }
 
+static nfsstat3 check_write_name(nfsstat3 status, const char *path)
+{
+    const char *name;
+#ifdef WIN32
+    const char *backslash;
+#endif
+
+    if (status != NFS3_OK)
+        return status;
+
+    name = strrchr(path, '/');
+#ifdef WIN32
+    backslash = strrchr(path, '\\');
+    if (backslash && (!name || backslash > name))
+        name = backslash;
+#endif
+    name = name ? name + 1 : path;
+
+    if (strncmp(name, "._", 2) == 0 || strcmp(name, ".DS_Store") == 0)
+        return NFS3ERR_ACCES;
+
+    return NFS3_OK;
+}
+
 void *nfsproc3_null_3_svc(U(void *argp), U(struct svc_req *rqstp))
 {
     static void *result = NULL;
@@ -173,6 +197,8 @@ SETATTR3res *nfsproc3_setattr_3_svc(SETATTR3args * argp,
     PREP(path, argp->object);
     pre = get_pre_cached();
     result.status = join(in_sync(argp->guard, pre), exports_rw());
+    if (argp->new_attributes.size.set_it)
+        result.status = check_write_name(result.status, path);
 
     if (result.status == NFS3_OK)
         result.status = set_attr(path, argp->object, argp->new_attributes);
@@ -387,7 +413,7 @@ WRITE3res *nfsproc3_write_3_svc(WRITE3args * argp, struct svc_req * rqstp)
     int fd, slot, res, res_close;
 
     PREP(path, argp->file);
-    result.status = join(is_reg(), exports_rw());
+    result.status = check_write_name(join(is_reg(), exports_rw()), path);
 
     /* handle write of owned files */
     write_by_owner(rqstp, st_cache);
@@ -517,6 +543,7 @@ CREATE3res *nfsproc3_create_3_svc(CREATE3args * argp, struct svc_req * rqstp)
     result.status = join(cat_name(path, argp->where.name, obj), exports_rw());
 
     cluster_create(obj, rqstp, &result.status);
+    result.status = check_write_name(result.status, obj);
 
     /* GUARDED and EXCLUSIVE maps to Unix exclusive create */
     if (argp->how.mode != UNCHECKED)
@@ -627,6 +654,7 @@ MKDIR3res *nfsproc3_mkdir_3_svc(MKDIR3args * argp, struct svc_req * rqstp)
               atomic_attr(argp->attributes), exports_rw());
 
     cluster_create(obj, rqstp, &result.status);
+    result.status = check_write_name(result.status, obj);
 
     if (result.status == NFS3_OK) {
         res = backend_mkdir(obj, create_mode(argp->attributes));
@@ -666,6 +694,7 @@ SYMLINK3res *nfsproc3_symlink_3_svc(SYMLINK3args * argp,
               atomic_attr(argp->symlink.symlink_attributes), exports_rw());
 
     cluster_create(obj, rqstp, &result.status);
+    result.status = check_write_name(result.status, obj);
 
     if (argp->symlink.symlink_attributes.mode.set_it == TRUE)
         new_mode = create_mode(argp->symlink.symlink_attributes);
@@ -790,6 +819,7 @@ MKNOD3res *nfsproc3_mknod_3_svc(MKNOD3args * argp, struct svc_req * rqstp)
               mknod_args(argp->what, obj, &new_mode, &dev), exports_rw());
 
     cluster_create(obj, rqstp, &result.status);
+    result.status = check_write_name(result.status, obj);
 
     if (result.status == NFS3_OK) {
         if (argp->what.type == NF3CHR || argp->what.type == NF3BLK)
@@ -896,6 +926,7 @@ RENAME3res *nfsproc3_rename_3_svc(RENAME3args * argp, struct svc_req * rqstp)
                  exports_compat(to, rqstp));
 
         cluster_create(to_obj, rqstp, &result.status);
+        result.status = check_write_name(result.status, to_obj);
 
         if (result.status == NFS3_OK) {
             res = backend_rename(from_obj, to_obj);
@@ -931,6 +962,7 @@ LINK3res *nfsproc3_link_3_svc(LINK3args * argp, struct svc_req * rqstp)
     result.status = join(cat_name(path, argp->link.name, obj), exports_rw());
 
     cluster_create(obj, rqstp, &result.status);
+    result.status = check_write_name(result.status, obj);
 
     old = fh_decomp(argp->file);
 
