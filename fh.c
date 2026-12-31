@@ -36,6 +36,7 @@
 #include "mount.h"
 #include "daemon.h"
 #include "fh.h"
+#include "fh_cache.h"
 #include "attr.h"
 #include "backend.h"
 #include "Config/exports.h"
@@ -340,8 +341,11 @@ post_op_fh3 fh_extend_type(nfs_fh3 fh, const char *path, unsigned int type)
     st_cache_valid = TRUE;
     st_cache = buf;
 
-    return fh_extend_post(fh, buf.st_dev, buf.st_ino,
-                          backend_get_gen(buf, FD_NONE, path));
+    result = fh_extend_post(fh, buf.st_dev, buf.st_ino,
+                            backend_get_gen(buf, FD_NONE, path));
+    if (result.handle_follows)
+        fh_cache_add(buf.st_dev, buf.st_ino, path);
+    return result;
 }
 
 /*
