@@ -20,10 +20,10 @@ extern int fd_cache_writers;
 
 void fd_cache_init(void);
 
-int fd_open(const char *path, nfs_fh3 fh, int kind, stable_how stable,
+int fd_open(const char *path, const unfs3_fh_t *fh, int kind, stable_how stable,
             int *slot);
 int fd_close(int fd, int idx, int kind, int really_close);
-int fd_sync(nfs_fh3 nfh);
+int fd_sync(const unfs3_fh_t *fh);
 void fd_cache_purge(void);
 void fd_cache_close_inactive(void);
 

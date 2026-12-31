@@ -24,9 +24,9 @@
 
 #include "backend.h"
 #include "nfs.h"
-#include "attr.h"
 #include "error.h"
 #include "fh.h"
+#include "attr.h"
 #include "fh_cache.h"
 #include "daemon.h"
 #include "user.h"
@@ -259,12 +259,10 @@ static post_op_attr get_post_ll(const char *path, uint32 dev, uint64 ino,
 /*
  * return post-operation attributes, using fh for old dev/ino
  */
-post_op_attr get_post_attr(const char *path, nfs_fh3 nfh,
+post_op_attr get_post_attr(const char *path, const unfs3_fh_t *fh,
                            struct svc_req * req)
 {
-    unfs3_fh_t fh = fh_decode(&nfh);
-
-    return get_post_ll(path, fh.dev, fh.ino, req);
+    return get_post_ll(path, fh->dev, fh->ino, req);
 }
 
 /*
@@ -399,9 +397,8 @@ nfsstat3 set_object_time(const char *path, int fd, sattr3 attr)
 /*
  * race unsafe setting of attributes
  */
-static nfsstat3 set_attr_unsafe(const char *path, nfs_fh3 nfh, sattr3 new)
+static nfsstat3 set_attr_unsafe(const char *path, const unfs3_fh_t *fh, sattr3 new)
 {
-    unfs3_fh_t fh = fh_decode(&nfh);
     uid_t new_uid;
     gid_t new_gid;
     backend_statstruct buf;
@@ -412,7 +409,7 @@ static nfsstat3 set_attr_unsafe(const char *path, nfs_fh3 nfh, sattr3 new)
         return NFS3ERR_STALE;
 
     /* check local fs race */
-    if (buf.st_dev != fh.dev || buf.st_ino != fh.ino)
+    if (buf.st_dev != fh->dev || buf.st_ino != fh->ino)
         return NFS3ERR_STALE;
 
     /* set file size */
@@ -454,9 +451,8 @@ static nfsstat3 set_attr_unsafe(const char *path, nfs_fh3 nfh, sattr3 new)
 /*
  * set attributes of an object
  */
-nfsstat3 set_attr(const char *path, nfs_fh3 nfh, sattr3 new)
+nfsstat3 set_attr(const char *path, const unfs3_fh_t *fh, sattr3 new)
 {
-    unfs3_fh_t fh = fh_decode(&nfh);
     int res, fd;
     uid_t new_uid;
     gid_t new_gid;
@@ -474,7 +470,7 @@ nfsstat3 set_attr(const char *path, nfs_fh3 nfh, sattr3 new)
      * module loading on the server
      */
     if (S_ISBLK(buf.st_mode) || S_ISCHR(buf.st_mode))
-        return set_attr_unsafe(path, nfh, new);
+        return set_attr_unsafe(path, fh, new);
 
 #ifdef S_ISLNK
     /*
@@ -482,7 +478,7 @@ nfsstat3 set_attr(const char *path, nfs_fh3 nfh, sattr3 new)
      * don't try to do that
      */
     if (S_ISLNK(buf.st_mode))
-        return set_attr_unsafe(path, nfh, new);
+        return set_attr_unsafe(path, fh, new);
 #endif
 
     /*
@@ -493,7 +489,7 @@ nfsstat3 set_attr(const char *path, nfs_fh3 nfh, sattr3 new)
         fd = backend_open(path, O_RDONLY | O_NONBLOCK);
 
     if (fd == -1)
-        return set_attr_unsafe(path, nfh, new);
+        return set_attr_unsafe(path, fh, new);
 
     res = backend_fstat(fd, &buf);
     if (res == -1) {
@@ -502,8 +498,8 @@ nfsstat3 set_attr(const char *path, nfs_fh3 nfh, sattr3 new)
     }
 
     /* check local fs race */
-    if (fh.dev != buf.st_dev || fh.ino != buf.st_ino ||
-        fh.gen != backend_get_gen(buf, fd, path)) {
+    if (fh->dev != buf.st_dev || fh->ino != buf.st_ino ||
+        fh->gen != backend_get_gen(buf, fd, path)) {
         backend_close(fd);
         return NFS3ERR_STALE;
     }

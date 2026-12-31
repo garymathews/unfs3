@@ -158,13 +158,12 @@ static char *fh_cache_lookup(uint32 dev, uint64 ino)
 /*
  * update a fh inode cache for an operation like rename
  */
-void fh_cache_update(nfs_fh3 fh, char *path)
+void fh_cache_update(const unfs3_fh_t *fh, char *path)
 {
-    unfs3_fh_t *obj = (void *) fh.data.data_val;
     backend_statstruct buf;
 
     if (backend_lstat(path, &buf) != -1) {
-        fh_cache_add(obj->dev, buf.st_ino, path);
+        fh_cache_add(fh->dev, buf.st_ino, path);
     }
 }
 
@@ -172,22 +171,21 @@ void fh_cache_update(nfs_fh3 fh, char *path)
  * resolve a filename into a path
  * cache-using wrapper for fh_decomp_raw
  */
-char *fh_decomp(nfs_fh3 fh)
+char *fh_decomp(const unfs3_fh_t *obj)
 {
     /* RENAME and LINK need two paths to survive cache replacements. */
     static char paths[2][NFS_MAXPATHLEN];
     static unsigned int slot;
     char *result;
-    unfs3_fh_t obj = fh_decode(&fh);
 
-    if (!nfh_valid(fh)) {
+    if (!fh_valid(*obj)) {
         st_cache_valid = FALSE;
         return NULL;
     }
 
     /* Does the fsid match some static fsid? */
-    if ((result = export_point_from_fsid(obj.dev)) != NULL) {
-        if (obj.ino == 0x1) {
+    if ((result = export_point_from_fsid(obj->dev)) != NULL) {
+        if (obj->ino == 0x1) {
             /* This FH refers to the export point itself */
             /* Need to fill stat cache */
             st_cache_valid = TRUE;
@@ -222,27 +220,27 @@ char *fh_decomp(nfs_fh3 fh)
                 fix_dir_times(result, &st_cache);
             }
 
-            st_cache.st_dev = obj.dev;
+            st_cache.st_dev = obj->dev;
             st_cache.st_ino = 0x1;
             return result;
         }
     }
 
     /* try lookup in cache, increase cache usage counter */
-    result = fh_cache_lookup(obj.dev, obj.ino);
+    result = fh_cache_lookup(obj->dev, obj->ino);
     fh_cache_use++;
 
     if (!result) {
         /* not found, resolve the hard way */
-        result = fh_decomp_raw(&obj);
+        result = fh_decomp_raw(obj);
 
         /* if still not found, do full recursive search) */
         if (!result)
-            result = backend_locate_file(obj.dev, obj.ino);
+            result = backend_locate_file(obj->dev, obj->ino);
 
         if (result)
             /* add to cache for later use if resolution ok */
-            cache_add(obj.dev, obj.ino, result, TRUE);
+            cache_add(obj->dev, obj->ino, result, TRUE);
         else
             /* could not resolve in any way */
             st_cache_valid = FALSE;

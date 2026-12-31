@@ -37,15 +37,16 @@ extern backend_statstruct st_cache;	/* cached stat value */
 
 uint32 get_gen(backend_statstruct obuf, int fd, const char *path);
 
-int nfh_valid(nfs_fh3 fh);
 int fh_valid(unfs3_fh_t fh);
 
 unfs3_fh_t fh_comp_raw(const char *path, struct svc_req *rqstp, int need_dir);
 u_int fh_length(const unfs3_fh_t *fh);
 
-unfs3_fh_t *fh_extend(nfs_fh3 fh, uint32 dev, uint64 ino, uint32 gen);
-post_op_fh3 fh_extend_post(nfs_fh3 fh, uint32 dev, uint64 ino, uint32 gen);
-post_op_fh3 fh_extend_type(nfs_fh3 fh, const char *path, unsigned int type);
+unfs3_fh_t *fh_extend(const unfs3_fh_t *fh, uint32 dev, uint64 ino, uint32 gen);
+post_op_fh3 fh_extend_post(const unfs3_fh_t *fh, uint32 dev, uint64 ino,
+                           uint32 gen);
+post_op_fh3 fh_extend_type(const unfs3_fh_t *fh, const char *path,
+                           unsigned int type);
 
 char *fh_decomp_raw(const unfs3_fh_t *fh);
 

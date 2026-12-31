@@ -223,7 +223,7 @@ static int fd_cache_del(int idx, int keep_on_error)
 /*
  * add an entry to the cache
  */
-static int fd_cache_add(int fd, unfs3_fh_t * ufh, int kind)
+static int fd_cache_add(int fd, const unfs3_fh_t *ufh, int kind)
 {
     int idx;
 
@@ -269,14 +269,13 @@ static int idx_by_fh(const unfs3_fh_t *fh, int kind)
  * open a file descriptor
  * uses fd from cache if possible
  */
-int fd_open(const char *path, nfs_fh3 nfh, int kind, stable_how stable,
+int fd_open(const char *path, const unfs3_fh_t *fh, int kind, stable_how stable,
             int *slot)
 {
     int idx, res, fd;
     backend_statstruct buf;
-    unfs3_fh_t fh = fh_decode(&nfh);
 
-    idx = idx_by_fh(&fh, kind);
+    idx = idx_by_fh(fh, kind);
     *slot = idx;
 
 #ifdef HAVE_AIO_FSYNC
@@ -314,8 +313,8 @@ int fd_open(const char *path, nfs_fh3 nfh, int kind, stable_how stable,
         /* check for local fs race */
         res = backend_fstat(fd, &buf);
         if ((res == -1) ||
-            (fh.dev != buf.st_dev || fh.ino != buf.st_ino ||
-             fh.gen != backend_get_gen(buf, fd, path))) {
+            (fh->dev != buf.st_dev || fh->ino != buf.st_ino ||
+             fh->gen != backend_get_gen(buf, fd, path))) {
             /*
              * local fs changed meaning of path between
              * calling NFS operation doing fh_decomp and
@@ -333,7 +332,7 @@ int fd_open(const char *path, nfs_fh3 nfh, int kind, stable_how stable,
          * success, add to cache for later use
          */
         if (kind == UNFS3_FD_READ || stable == UNSTABLE)
-            *slot = fd_cache_add(fd, &fh, kind);
+            *slot = fd_cache_add(fd, fh, kind);
         return fd;
     }
 }
@@ -376,12 +375,11 @@ int fd_close(int fd, int idx, int kind, int really_close)
 /*
  * sync file descriptor data to disk
  */
-int fd_sync(nfs_fh3 nfh)
+int fd_sync(const unfs3_fh_t *fh)
 {
     int idx;
-    unfs3_fh_t fh = fh_decode(&nfh);
 
-    idx = idx_by_fh(&fh, UNFS3_FD_WRITE);
+    idx = idx_by_fh(fh, UNFS3_FD_WRITE);
     if (idx != -1)
         /* delete entry, will fsync() and close() the fd */
         return fd_cache_del(idx, FALSE);

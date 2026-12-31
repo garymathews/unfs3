@@ -127,24 +127,6 @@ uint32 get_gen(backend_statstruct obuf, U(int fd), U(const char *path))
  */
 
 /*
- * check whether an NFS filehandle is valid
- */
-int nfh_valid(nfs_fh3 fh)
-{
-    unfs3_fh_t obj = fh_decode(&fh);
-
-    /* too small? */
-    if (fh.data.data_len < FH_MINLEN)
-        return FALSE;
-
-    /* encoded length different from real length? */
-    if (fh.data.data_len != fh_length(&obj))
-        return FALSE;
-
-    return TRUE;
-}
-
-/*
  * check whether a filehandle is valid
  */
 int fh_valid(unfs3_fh_t fh)
@@ -267,11 +249,11 @@ u_int fh_length(const unfs3_fh_t * fh)
 /*
  * extend a filehandle with a given device, inode, and generation number
  */
-unfs3_fh_t *fh_extend(nfs_fh3 nfh, uint32 dev, uint64 ino, uint32 gen)
+unfs3_fh_t *fh_extend(const unfs3_fh_t *fh, uint32 dev, uint64 ino, uint32 gen)
 {
     static unfs3_fh_t new;
 
-    new = fh_decode(&nfh);
+    new = *fh;
 
     if (new.len == 0) {
         char *path;
@@ -303,7 +285,8 @@ unfs3_fh_t *fh_extend(nfs_fh3 nfh, uint32 dev, uint64 ino, uint32 gen)
 /*
  * get post_op_fh3 extended by device, inode, and generation number
  */
-post_op_fh3 fh_extend_post(nfs_fh3 fh, uint32 dev, uint64 ino, uint32 gen)
+post_op_fh3 fh_extend_post(const unfs3_fh_t *fh, uint32 dev, uint64 ino,
+                           uint32 gen)
 {
     post_op_fh3 post;
     unfs3_fh_t *new;
@@ -323,7 +306,8 @@ post_op_fh3 fh_extend_post(nfs_fh3 fh, uint32 dev, uint64 ino, uint32 gen)
 /*
  * extend a filehandle given a path and needed type
  */
-post_op_fh3 fh_extend_type(nfs_fh3 fh, const char *path, unsigned int type)
+post_op_fh3 fh_extend_type(const unfs3_fh_t *fh, const char *path,
+                           unsigned int type)
 {
     post_op_fh3 result;
     backend_statstruct buf;
@@ -519,10 +503,9 @@ unfs3_fh_t fh_decode(const nfs_fh3 *fh)
     unfs3_fh_t obj;
     const char *buf;
 
-    assert(fh);
-    assert(fh->data.data_len >= FH_MINLEN);
-    assert(fh->data.data_len <= (FH_MINLEN + FH_MAXLEN));
-    assert(fh->data.data_val);
+    if (!fh->data.data_val || fh->data.data_len < FH_MINLEN ||
+        fh->data.data_len > FH_MAXBUF)
+        return invalid_fh;
 
     buf = fh->data.data_val;
 
@@ -537,7 +520,8 @@ unfs3_fh_t fh_decode(const nfs_fh3 *fh)
     memcpy(&obj.len, buf, sizeof(obj.len));
     buf += sizeof(obj.len);
 
-    assert(fh->data.data_len == (FH_MINLEN + obj.len));
+    if (fh->data.data_len != fh_length(&obj))
+        return invalid_fh;
 
     if (obj.len)
         memcpy(obj.inos, buf, obj.len);

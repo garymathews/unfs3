@@ -108,9 +108,9 @@ static void close_dir(struct dir_cursor *cursor)
 }
 
 /* Return the XDR size of the optional attributes and filehandle. */
-static size_t entry_info(entryplus3 *entry, nfs_fh3 parent, const char *path,
-                         backend_statstruct buf, char *storage,
-                         struct svc_req *req)
+static size_t entry_info(entryplus3 *entry, const unfs3_fh_t *parent,
+                         const char *path, backend_statstruct buf,
+                         char *storage, struct svc_req *req)
 {
     nfs_fh3 *handle = &entry->name_handle.post_op_fh3_u.handle;
     unfs3_fh_t *fh;
@@ -135,8 +135,9 @@ static size_t entry_info(entryplus3 *entry, nfs_fh3 parent, const char *path,
 }
 
 /* READDIR and READDIRPLUS share the same cookies and directory order. */
-nfsstat3 read_dir(const char *path, const READDIRPLUS3args *args,
-                  struct svc_req *req, dirlist3 *plain, dirlistplus3 *plus)
+nfsstat3 read_dir(const char *path, const unfs3_fh_t *parent,
+                  const READDIRPLUS3args *args, struct svc_req *req,
+                  dirlist3 *plain, dirlistplus3 *plus)
 {
     static struct dir_cursor cursors[DIR_CURSORS];
     static unsigned int victim;
@@ -261,7 +262,7 @@ nfsstat3 read_dir(const char *path, const READDIRPLUS3args *args,
                 extended[i].name_attributes.attributes_follow = FALSE;
                 extended[i].name_handle.handle_follows = FALSE;
             } else
-                extra = entry_info(&extended[i], args->dir, scratch, buf,
+                extra = entry_info(&extended[i], parent, scratch, buf,
                                    handles[i], req);
         } else {
             entries[i].name = name;
