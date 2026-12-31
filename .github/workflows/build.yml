@@ -21,6 +21,9 @@ jobs:
       - name: Build
         working-directory: build
         run: make
+      - name: Test
+        working-directory: build
+        run: make check
       - name: Install
         working-directory: build
         run: |
@@ -34,7 +37,10 @@ jobs:
           path: build/unfs3-*.tar.xz
 
   build-macos:
-    runs-on: macos-latest
+    strategy:
+      matrix:
+        runner: [macos-latest, macos-15-intel]
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v4
       - name: Install dependencies
@@ -50,6 +56,11 @@ jobs:
       - name: Build
         working-directory: build
         run: make
+      - name: Test
+        # libtirpc's variadic XDR callbacks fail on the Apple ARM64 ABI.
+        if: runner.arch == 'X64'
+        working-directory: build
+        run: make check
       - name: Install
         working-directory: build
         run: |
@@ -59,7 +70,7 @@ jobs:
           tar -acf $NAME.tar.xz $NAME
       - uses: actions/upload-artifact@v4
         with:
-          name: macOS
+          name: macOS (${{ runner.arch }})
           path: build/unfs3-*.tar.xz
 
   build-windows:

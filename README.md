@@ -109,6 +109,11 @@ permissions, read-only exports, and verifier replay across a daemon restart.
 On Linux, a test-only preload library injects a timestamp syscall failure
 to check errors after creation. It is never installed with the server.
 
+The macOS runtime job uses Intel: stock libtirpc's variadic XDR callbacks
+are incompatible with fixed-argument encoders on the Apple ARM64 ABI.
+The ARM macOS job retains build coverage; Linux ARM64 runtime tests run
+in Docker on Apple Silicon.
+
 Unix backends with `futimens` and `utimensat` preserve nanoseconds; older
 backends use their available precision. The AFS stat wrapper reports whole
 seconds. Windows timestamps use the filesystem's precision (up to 100 ns).
