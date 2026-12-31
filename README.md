@@ -17,12 +17,15 @@ It is not possible to export to netgroups or wildcard hostnames
 via /etc/exports, all other addressing methods should work. The
 following options are recognized in the exports file: ro, rw,
 root_squash, all_squash, no_root_squash, no_all_squash, create_mode_0777,
-create_mode_0666. If other options are present, they are ignored.
+create_mode_0666, create_mode_0664, create_mode_0644. If other options
+are present, they are ignored.
 
-Add `create_mode_0777` to a writable export to use mode `0777` for new
-regular files and directories. Use `create_mode_0666` for mode `0666` on
-new regular files and `0777` on new directories. If both are specified,
-the last one takes effect. For example,
+Add `create_mode_0777`, `create_mode_0666`, `create_mode_0664`, or
+`create_mode_0644` to a writable export to set the corresponding minimum
+mode for new regular files. Each option sets a minimum of `0777` for new
+directories. Requested mode bits are preserved, subject to the
+filesystem's normal creation rules. If multiple creation mode options are
+specified, the last one takes effect. For example,
 `/share 192.0.2.10(rw,create_mode_0666)`.
 
 UNFS3 can be used to (re-)export part of an AFS network filesystem.

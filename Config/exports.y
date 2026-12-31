@@ -508,6 +508,12 @@ static void add_option(const char *opt)
         else if (strcmp(opt,"create_mode_0666") == 0)
                 cur_host.options = (cur_host.options & ~OPT_CREATE_MODE) |
                                    OPT_CREATE_MODE_0666;
+        else if (strcmp(opt,"create_mode_0664") == 0)
+                cur_host.options = (cur_host.options & ~OPT_CREATE_MODE) |
+                                   OPT_CREATE_MODE_0664;
+        else if (strcmp(opt,"create_mode_0644") == 0)
+                cur_host.options = (cur_host.options & ~OPT_CREATE_MODE) |
+                                   OPT_CREATE_MODE_0644;
         else
                 logmsg(LOG_WARNING, "Warning: Unknown exports option `%s' ignored",
                         opt);

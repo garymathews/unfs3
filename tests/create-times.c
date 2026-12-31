@@ -555,6 +555,14 @@ static void test_create_mode(const char *share_name, mode_t expected)
     FREE(CREATE3res, &created);
     CHECK((disk_stat(name).st_mode & 0777) == 0640);
 
+    file.where.name = "executable";
+    file.how.createhow3_u.obj_attributes.mode.set_mode3_u.mode = 0777;
+    CALL(NFSPROC3_CREATE, CREATE3args, &file, CREATE3res, &created);
+    CHECK(created.status == NFS3_OK);
+    FREE(CREATE3res, &created);
+    snprintf(name, sizeof(name), "%s/executable", share_name);
+    CHECK((disk_stat(name).st_mode & 0777) == 0777);
+
     dir.where = (diropargs3){share.handle, "directory"};
     dir.attributes = attr;
     CALL(NFSPROC3_MKDIR, MKDIR3args, &dir, MKDIR3res, &made);
@@ -690,6 +698,16 @@ static void test_errors(void)
 
 int main(int argc, char **argv)
 {
+    static const struct {
+        const char *share;
+        const char *option;
+        mode_t minimum;
+    } modes[] = {
+        {"mode-0777", "create_mode_0777", 0777},
+        {"mode-0666", "create_mode_0666", 0666},
+        {"mode-0664", "create_mode_0664", 0664},
+        {"mode-0644", "create_mode_0777,create_mode_0644", 0644},
+    };
     char path[PATH_MAX];
     FILE *exports;
 
@@ -707,20 +725,18 @@ int main(int argc, char **argv)
     CHECK(mkdir(path, 0755) == 0);
     snprintf(path, sizeof(path), "%s/locked", export_path);
     CHECK(mkdir(path, 0555) == 0);
-    snprintf(path, sizeof(path), "%s/mode-0777", export_path);
-    CHECK(mkdir(path, 0755) == 0);
-    snprintf(path, sizeof(path), "%s/mode-0666", export_path);
-    CHECK(mkdir(path, 0755) == 0);
     snprintf(path, sizeof(path), "%s/exports", directory);
     exports = fopen(path, "w");
     CHECK(exports != NULL);
     fprintf(exports, "%s 127.0.0.1(rw,insecure)\n", export_path);
     fprintf(exports, "%s/readonly 127.0.0.1(ro,insecure)\n", export_path);
     fprintf(exports, "%s/locked 127.0.0.1(rw,insecure)\n", export_path);
-    fprintf(exports, "%s/mode-0777 127.0.0.1(rw,insecure,create_mode_0777)\n",
-            export_path);
-    fprintf(exports, "%s/mode-0666 127.0.0.1(rw,insecure,create_mode_0666)\n",
-            export_path);
+    for (size_t i = 0; i < sizeof(modes) / sizeof(modes[0]); i++) {
+        snprintf(path, sizeof(path), "%s/%s", export_path, modes[i].share);
+        CHECK(mkdir(path, 0755) == 0);
+        fprintf(exports, "%s 127.0.0.1(rw,insecure,%s)\n",
+                path, modes[i].option);
+    }
     CHECK(fclose(exports) == 0);
     nfs_port = free_port();
     do {
@@ -733,8 +749,8 @@ int main(int argc, char **argv)
     test_selectors();
     test_setattr();
     test_invalid();
-    test_create_mode("mode-0777", 0777);
-    test_create_mode("mode-0666", 0666);
+    for (size_t i = 0; i < sizeof(modes) / sizeof(modes[0]); i++)
+        test_create_mode(modes[i].share, modes[i].minimum);
     test_other_objects();
     test_exclusive();
     test_errors();
