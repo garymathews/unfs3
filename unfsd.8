@@ -61,10 +61,20 @@ Some NFS clients may attempt to perform operations that
 cannot fully support.
 .TP
 .B "Object Creation"
-When creating filesystem objects, it is only possible to specify the
-initial mode for the object. The initial user and group ownership,
-object size, and timestamps cannot be specified and will be set to
-default values.
+When creating filesystem objects, the initial mode and access and
+modification timestamps may be specified. Client-supplied timestamps
+are applied at the precision supported by the backend and filesystem.
+Initial ownership must match the mapped server identity and an initial
+size other than zero is not supported.
+.P
+Timestamp changes are applied after object creation. If setting a timestamp
+fails, the operation returns an error, but the created object may remain.
+Clients should inspect the directory before retrying a guarded create.
+Exclusive creates use timestamps to store the retry verifier; the client
+must use a subsequent SETATTR request to assign its desired timestamps.
+.P
+On Unix systems without no-follow timestamp operations, setting timestamps
+on symbolic links is not supported; the link target is never updated instead.
 .TP
 .B "File Locking"
 The network lock manager (NLM) protocol is not supported. This means that

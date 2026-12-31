@@ -70,3 +70,29 @@ If you decide to modify the code yourself, you can run
 to append dependency information to the Makefile, so that make
 knows which files depend on each other and recompiles all the
 necessary files on changes.
+
+## Timestamp regression tests
+
+After a native build, run `make check` as a non-root user. The tests launch
+an isolated single-user server bound to loopback with dynamically selected
+high ports and portmapper registration disabled. They reconstruct a Windows
+NFSv3 CREATE request with client-specified timestamps and check the reply,
+filesystem metadata, and subsequent WRITE/READ operations. They also cover
+creation modes, SETATTR guards, directories, symlinks, FIFOs and sockets,
+permissions, read-only exports, and verifier replay across a daemon restart.
+On Linux, a test-only preload library injects a timestamp syscall failure
+to check errors after creation. It is never installed with the server.
+
+Unix backends with `futimens` and `utimensat` preserve nanoseconds; older
+backends use their available precision. The AFS stat wrapper reports whole
+seconds. Windows timestamps use the filesystem's precision (up to 100 ns).
+FSINFO's advertised timestamp interval remains conservative because an
+exported filesystem may be coarser than its host's timestamp API.
+
+For final Windows-client validation against the rebuilt Linux server,
+mount with `mount.exe -o nolock \\SERVER\shared Z:`. Create files and
+folders, write and read their contents, and copy a file while preserving
+its modification time. Confirm the CREATE reply succeeds in a packet
+capture. Verify requested creation timestamps before subsequent writes,
+which normally change modification time. Keep the existing service user,
+ID mapping, exports, and mount permissions when replacing the binary.

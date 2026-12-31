@@ -182,7 +182,9 @@ static nfsstat3 in_sync(sattrguard3 guard, pre_op_attr pre)
         return NFS3_OK;
 
     if (guard.sattrguard3_u.obj_ctime.seconds !=
-        pre.pre_op_attr_u.attributes.ctime.seconds)
+        pre.pre_op_attr_u.attributes.ctime.seconds ||
+        guard.sattrguard3_u.obj_ctime.nseconds !=
+        pre.pre_op_attr_u.attributes.ctime.nseconds)
         return NFS3ERR_NOT_SYNC;
 
     return NFS3_OK;
@@ -538,9 +540,11 @@ CREATE3res *nfsproc3_create_3_svc(CREATE3args * argp, struct svc_req * rqstp)
     int fd = -1, res = -1;
     backend_statstruct buf;
     uint32 gen;
-    int flags = O_RDWR | O_CREAT | O_TRUNC | O_NONBLOCK;
+    int flags = O_RDWR | O_CREAT | O_NONBLOCK;
+    pre_op_attr pre;
 
     PREP(path, argp->where.dir);
+    pre = get_pre_cached();
     result.status = join(cat_name(path, argp->where.name, obj), exports_rw());
 
     cluster_create(obj, rqstp, &result.status);
@@ -553,8 +557,10 @@ CREATE3res *nfsproc3_create_3_svc(CREATE3args * argp, struct svc_req * rqstp)
     if (argp->how.mode != EXCLUSIVE) {
         new_attr = argp->how.createhow3_u.obj_attributes;
         result.status = join(result.status, atomic_attr(new_attr));
+        if (new_attr.size.set_it && new_attr.size.set_size3_u.size == 0)
+            flags |= O_TRUNC;
     } else {
-        new_attr.mode.set_it = FALSE;
+        memset(&new_attr, 0, sizeof(new_attr));
     }
 
     /* Try to open the file */
@@ -570,7 +576,9 @@ CREATE3res *nfsproc3_create_3_svc(CREATE3args * argp, struct svc_req * rqstp)
     }
 
     if (fd != -1) {
-        /* Successful open */
+        /* Apply times before collecting attributes for the reply. */
+        if (argp->how.mode != EXCLUSIVE)
+            result.status = set_object_time(obj, fd, new_attr);
         res = backend_fstat(fd, &buf);
         if (res != -1) {
             /* Successful stat */
@@ -589,7 +597,7 @@ CREATE3res *nfsproc3_create_3_svc(CREATE3args * argp, struct svc_req * rqstp)
             }
         }
 
-        if (res != -1) {
+        if (res != -1 && result.status == NFS3_OK) {
             /* So far, so good */
             gen = backend_get_gen(buf, fd, obj);
             fh_cache_add(buf.st_dev, buf.st_ino, obj);
@@ -600,7 +608,7 @@ CREATE3res *nfsproc3_create_3_svc(CREATE3args * argp, struct svc_req * rqstp)
                 get_post_buf(buf, rqstp);
         }
 
-        if (res == -1) {
+        if (res == -1 && result.status == NFS3_OK) {
             /* backend_fstat() or store_create_verifier() failed */
             result.status = NFS3ERR_IO;
         }
@@ -641,7 +649,7 @@ CREATE3res *nfsproc3_create_3_svc(CREATE3args * argp, struct svc_req * rqstp)
     }
 
     /* overlaps with resfail */
-    result.CREATE3res_u.resok.dir_wcc.before = get_pre_cached();
+    result.CREATE3res_u.resok.dir_wcc.before = pre;
     result.CREATE3res_u.resok.dir_wcc.after = get_post_stat(path, rqstp);
 
     return &result;
@@ -671,7 +679,9 @@ MKDIR3res *nfsproc3_mkdir_3_svc(MKDIR3args * argp, struct svc_req * rqstp)
                             create_mode(argp->attributes));
         if (res == -1)
             result.status = mkdir_err();
-        else {
+        else
+            result.status = set_object_time(obj, -1, argp->attributes);
+        if (result.status == NFS3_OK) {
             result.MKDIR3res_u.resok.obj =
                 fh_extend_type(argp->where.dir, obj, S_IFDIR);
             result.MKDIR3res_u.resok.obj_attributes = get_post_cached(rqstp);
@@ -722,7 +732,10 @@ SYMLINK3res *nfsproc3_symlink_3_svc(SYMLINK3args * argp,
         umask(0);
         if (res == -1)
             result.status = symlink_err();
-        else {
+        else
+            result.status = set_object_time(obj, -1,
+                                            argp->symlink.symlink_attributes);
+        if (result.status == NFS3_OK) {
             result.SYMLINK3res_u.resok.obj =
                 fh_extend_type(argp->where.dir, obj, S_IFLNK);
             result.SYMLINK3res_u.resok.obj_attributes =
@@ -775,7 +788,7 @@ static int mksocket(const char *path, mode_t mode)
  * check and process arguments to MKNOD procedure
  */
 static nfsstat3 mknod_args(mknoddata3 what, const char *obj, mode_t * mode,
-                           dev_t * dev)
+                           dev_t * dev, sattr3 *attributes)
 {
     sattr3 attr;
 
@@ -814,6 +827,7 @@ static nfsstat3 mknod_args(mknoddata3 what, const char *obj, mode_t * mode,
             break;
     }
 
+    *attributes = attr;
     return atomic_attr(attr);
 }
 
@@ -827,12 +841,14 @@ MKNOD3res *nfsproc3_mknod_3_svc(MKNOD3args * argp, struct svc_req * rqstp)
     int res;
     mode_t new_mode = 0;
     dev_t dev = 0;
+    sattr3 attributes;
 
     PREP(path, argp->where.dir);
     pre = get_pre_cached();
-    result.status =
-        join3(cat_name(path, argp->where.name, obj),
-              mknod_args(argp->what, obj, &new_mode, &dev), exports_rw());
+    result.status = cat_name(path, argp->where.name, obj);
+    if (result.status == NFS3_OK)
+        result.status = join(mknod_args(argp->what, obj, &new_mode, &dev, &attributes),
+                             exports_rw());
 
     cluster_create(obj, rqstp, &result.status);
     result.status = check_write_name(result.status, obj);
@@ -848,6 +864,9 @@ MKNOD3res *nfsproc3_mknod_3_svc(MKNOD3args * argp, struct svc_req * rqstp)
         if (res == -1) {
             result.status = mknod_err();
         } else {
+            result.status = set_object_time(obj, -1, attributes);
+        }
+        if (result.status == NFS3_OK) {
             result.MKNOD3res_u.resok.obj =
                 fh_extend_type(argp->where.dir, obj,
                                type_to_mode(argp->what.type));

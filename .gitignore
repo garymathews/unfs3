@@ -10,3 +10,8 @@ y.tab.*
 lib.a
 unfsd
 unfsd.exe
+
+/tests/create-times
+/tests/fail-times.so
+
+/build*/

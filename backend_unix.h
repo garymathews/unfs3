@@ -66,6 +66,21 @@
 #define backend_dirstream DIR
 #define backend_statvfsstruct struct statvfs
 #define backend_fsinfo_properties FSF3_LINK | FSF3_SYMLINK | FSF3_HOMOGENEOUS | FSF3_CANSETTIME;
+/* AFS supplies its own stat structure with whole-second timestamps. */
+#if !defined(AFS_SUPPORT) && HAVE_STRUCT_STAT_ST_ATIM_TV_NSEC
+#define backend_atime_nsec(buf) ((buf).st_atim.tv_nsec)
+#define backend_mtime_nsec(buf) ((buf).st_mtim.tv_nsec)
+#define backend_ctime_nsec(buf) ((buf).st_ctim.tv_nsec)
+#elif !defined(AFS_SUPPORT) && HAVE_STRUCT_STAT_ST_ATIMESPEC_TV_NSEC
+#define backend_atime_nsec(buf) ((buf).st_atimespec.tv_nsec)
+#define backend_mtime_nsec(buf) ((buf).st_mtimespec.tv_nsec)
+#define backend_ctime_nsec(buf) ((buf).st_ctimespec.tv_nsec)
+#else
+#define backend_atime_nsec(buf) 0
+#define backend_mtime_nsec(buf) 0
+#define backend_ctime_nsec(buf) 0
+#endif
+/* Conservative: an exported filesystem can have coarser resolution. */
 #define backend_time_delta_seconds 1
 #define backend_pathconf_case_insensitive FALSE
 #define backend_passwdstruct struct passwd

@@ -480,6 +480,9 @@ int win_stat(const char *file_name, backend_statstruct * buf)
         buf->st_atime = 0;
         buf->st_mtime = 0;
         buf->st_ctime = 0;
+        buf->st_atime_nsec = 0;
+        buf->st_mtime_nsec = 0;
+        buf->st_ctime_nsec = 0;
         buf->st_dev = 0xff;
         buf->st_ino = 1;
         return 0;
@@ -536,10 +539,13 @@ int win_stat(const char *file_name, backend_statstruct * buf)
 
         fti = (unsigned long long)fileinfo.ftLastAccessTime.dwHighDateTime << 32 | fileinfo.ftLastAccessTime.dwLowDateTime;
         buf->st_atime = fti / 10000000 - FT70SEC;
+        buf->st_atime_nsec = (fti % 10000000) * 100;
         fti = (unsigned long long)fileinfo.ftLastWriteTime.dwHighDateTime << 32 | fileinfo.ftLastWriteTime.dwLowDateTime;
         buf->st_mtime = fti / 10000000 - FT70SEC;
+        buf->st_mtime_nsec = (fti % 10000000) * 100;
         /* Windows doesn't have "change time", so use modification time */
         buf->st_ctime = buf->st_mtime;
+        buf->st_ctime_nsec = buf->st_mtime_nsec;
     } else {
         HANDLE h;
         WIN32_FIND_DATAW finddata;
@@ -554,10 +560,13 @@ int win_stat(const char *file_name, backend_statstruct * buf)
 
         fti = (unsigned long long)finddata.ftLastAccessTime.dwHighDateTime << 32 | finddata.ftLastAccessTime.dwLowDateTime;
         buf->st_atime = fti / 10000000 - FT70SEC;
+        buf->st_atime_nsec = (fti % 10000000) * 100;
         fti = (unsigned long long)finddata.ftLastWriteTime.dwHighDateTime << 32 | finddata.ftLastWriteTime.dwLowDateTime;
         buf->st_mtime = fti / 10000000 - FT70SEC;
+        buf->st_mtime_nsec = (fti % 10000000) * 100;
         /* Windows doesn't have "change time", so use modification time */
         buf->st_ctime = buf->st_mtime;
+        buf->st_ctime_nsec = buf->st_mtime_nsec;
     }
 
     /*
@@ -576,6 +585,9 @@ int win_stat(const char *file_name, backend_statstruct * buf)
         if (retval && (wcsstr(fsname, L"FAT") != NULL)) {
             buf->st_mtime = 0;
             buf->st_ctime = 0;
+            buf->st_atime_nsec = 0;
+            buf->st_mtime_nsec = 0;
+            buf->st_ctime_nsec = 0;
         }
     }
 
@@ -907,47 +919,63 @@ int win_chmod(const char *path, mode_t mode)
     return ret;
 }
 
-int win_utimes(const char *path, const struct timeval times[2])
+int win_set_times(const char *path, int fd, const struct timespec times[2])
 {
     wchar_t *winpath;
     int ret = 0;
     HANDLE h;
     unsigned long long fti;
-    FILETIME atime, mtime;
+    FILETIME stamps[2];
+    int i;
 
-    if (!strcmp("/", path)) {
-        /* Emulate root */
-        errno = EROFS;
-        return -1;
+    for (i = 0; i < 2; i++) {
+        fti = ((unsigned long long)times[i].tv_sec + FT70SEC) * 10000000;
+        fti += times[i].tv_nsec / 100;
+        stamps[i].dwHighDateTime = fti >> 32;
+        stamps[i].dwLowDateTime = fti & 0xffffffff;
     }
 
-    winpath = intpath2winpath(path);
-    if (!winpath) {
-        errno = EINVAL;
+    if (fd >= 0) {
+        h = (HANDLE)_get_osfhandle(fd);
+    } else {
+        if (!strcmp("/", path)) {
+            errno = EROFS;
+            return -1;
+        }
+        winpath = intpath2winpath(path);
+        if (!winpath) {
+            errno = EINVAL;
+            return -1;
+        }
+        h = CreateFileW(winpath, FILE_WRITE_ATTRIBUTES,
+                        FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING,
+                        FILE_FLAG_BACKUP_SEMANTICS | FILE_FLAG_OPEN_REPARSE_POINT,
+                        NULL);
+        free(winpath);
+    }
+    if (h == INVALID_HANDLE_VALUE) {
+        errno = EACCES;
         return -1;
     }
-
-    fti = ((unsigned long long)times[0].tv_sec + FT70SEC) * 10000000;
-    fti += ((unsigned long long)times[0].tv_usec) * 10;
-    atime.dwHighDateTime = (fti >> 32) & 0xffffffff;
-    atime.dwLowDateTime = fti & 0xffffffff;
-    fti = ((unsigned long long)times[1].tv_sec + FT70SEC) * 10000000;
-    fti += ((unsigned long long)times[1].tv_usec) * 10;
-    mtime.dwHighDateTime = (fti >> 32) & 0xffffffff;
-    mtime.dwLowDateTime = fti & 0xffffffff;
-
-    h = CreateFileW(winpath, FILE_WRITE_ATTRIBUTES,
-                    FILE_SHARE_READ | FILE_SHARE_WRITE, NULL, OPEN_EXISTING,
-                    FILE_ATTRIBUTE_NORMAL | FILE_FLAG_BACKUP_SEMANTICS, NULL);
-
-    if (!SetFileTime(h, NULL, &atime, &mtime)) {
+    if (!SetFileTime(h, NULL, &stamps[0], &stamps[1])) {
         errno = EACCES;
         ret = -1;
     }
-
-    CloseHandle(h);
-    free(winpath);
+    if (fd < 0)
+        CloseHandle(h);
     return ret;
+}
+
+int win_utimes(const char *path, const struct timeval times[2])
+{
+    struct timespec stamps[2];
+    int i;
+
+    for (i = 0; i < 2; i++) {
+        stamps[i].tv_sec = times[i].tv_sec;
+        stamps[i].tv_nsec = times[i].tv_usec * 1000;
+    }
+    return win_set_times(path, -1, stamps);
 }
 
 int win_rmdir(const char *path)

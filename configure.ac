@@ -41,14 +41,15 @@ AC_CHECK_TYPES(uint32,,,[#include <sys/inttypes.h>])
 AC_CHECK_TYPES(int64,,,[#include <sys/inttypes.h>])
 AC_CHECK_TYPES(uint64,,,[#include <sys/inttypes.h>])
 AC_CHECK_TYPES(struct rpcent,,, [#include <netdb.h>])
-AC_CHECK_MEMBERS([struct stat.st_gen],,,[#include <sys/stat.h>])
+AC_CHECK_MEMBERS([struct stat.st_gen, struct stat.st_atim.tv_nsec,
+                  struct stat.st_atimespec.tv_nsec],,,[#include <sys/stat.h>])
 AC_CHECK_FUNCS(statvfs)
 AC_CHECK_FUNCS(seteuid setegid)
 AC_CHECK_FUNCS(setresuid setresgid)
 AC_CHECK_FUNCS(vsyslog)
 AC_CHECK_FUNCS(lchown)
 AC_CHECK_FUNCS(setgroups)
-AC_CHECK_FUNCS(lutimes)
+AC_CHECK_FUNCS(lutimes futimes futimens utimensat)
 UNFS3_COMPILE_WARNINGS
 
 PKG_CHECK_MODULES([TIRPC], [libtirpc])
@@ -97,6 +98,9 @@ AC_ARG_ENABLE(cluster,
 
 AC_SUBST([SUBDIRS])
 AC_SUBST([EXTRAOBJ])
+
+AS_CASE([$host_os], [linux*], [TEST_PRELOAD=tests/fail-times.so], [TEST_PRELOAD=])
+AC_SUBST([TEST_PRELOAD])
 
 AC_CONFIG_FILES([Makefile Config/Makefile Extras/Makefile])
 AC_OUTPUT

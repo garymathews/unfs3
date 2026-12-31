@@ -33,6 +33,20 @@ VPATH = $(srcdir)
 
 all: unfsd$(EXEEXT)
 
+TEST_PRELOAD = @TEST_PRELOAD@
+
+.PHONY: check
+check: unfsd$(EXEEXT) tests/create-times $(TEST_PRELOAD)
+	./tests/create-times ./unfsd$(EXEEXT) $(TEST_PRELOAD)
+
+tests/create-times: $(srcdir)/tests/create-times.c xdr.o
+	mkdir -p tests
+	$(CC) $(CFLAGS) -I$(srcdir) -o $@ $< xdr.o $(LDFLAGS)
+
+tests/fail-times.so: $(srcdir)/tests/fail-times.c
+	mkdir -p tests
+	$(CC) -shared -fPIC -o $@ $< -ldl
+
 unfsd$(EXEEXT): $(OBJS) $(CONFOBJ) $(EXTRAOBJ)
 	$(CC) -o $@ $(OBJS) $(CONFOBJ) $(EXTRAOBJ) $(LDFLAGS)
 
@@ -66,6 +80,7 @@ uninstall:
 clean:
 	for i in $(SUBDIRS); do (cd $$i && $(MAKE) clean) || exit; done
 	$(RM) $(OBJS)
+	$(RM) tests/create-times tests/fail-times.so
 	$(RM) unfsd$(EXEEXT)
 	$(RM) unfs3-$(VERSION).tar.gz
 
@@ -96,6 +111,8 @@ unfs3-$(VERSION).tar.gz:
 	#
 	#
 	tar zcf unfs3-$(VERSION).tar.gz \
+	 unfs3-$(VERSION)/tests/create-times.c \
+	 unfs3-$(VERSION)/tests/fail-times.c \
 	 unfs3-$(VERSION)/CREDITS \
 	 unfs3-$(VERSION)/Config/Makefile.in \
 	 unfs3-$(VERSION)/Config/exports.h \

@@ -66,6 +66,9 @@ typedef struct _backend_statstruct {
     time_t  st_atime;
     time_t  st_mtime;
     time_t  st_ctime;
+    long    st_atime_nsec;
+    long    st_mtime_nsec;
+    long    st_ctime_nsec;
 } backend_statstruct;
 
 typedef struct _backend_passwdstruct {
@@ -120,6 +123,7 @@ int win_statvfs(const char *path, backend_statvfsstruct *buf);
 int win_remove(const char *pathname);
 int win_chmod(const char *path, mode_t mode);
 int win_utimes(const char *path, const struct timeval times[2]);
+int win_set_times(const char *path, int fd, const struct timespec times[2]);
 int win_rmdir(const char *path);
 int win_rename(const char *oldpath, const char *newpath);
 int win_gen_nonce(char *nonce);

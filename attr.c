@@ -9,6 +9,7 @@
 
 #include <sys/types.h>
 #include <sys/stat.h>
+#include <sys/time.h>
 #include <rpc/rpc.h>
 #include <fcntl.h>
 #include <time.h>
@@ -99,9 +100,9 @@ pre_op_attr get_pre_cached(void)
 
     result.pre_op_attr_u.attributes.size = st_cache.st_size;
     result.pre_op_attr_u.attributes.mtime.seconds = st_cache.st_mtime;
-    result.pre_op_attr_u.attributes.mtime.nseconds = 0;
+    result.pre_op_attr_u.attributes.mtime.nseconds = backend_mtime_nsec(st_cache);
     result.pre_op_attr_u.attributes.ctime.seconds = st_cache.st_ctime;
-    result.pre_op_attr_u.attributes.ctime.nseconds = 0;
+    result.pre_op_attr_u.attributes.ctime.nseconds = backend_ctime_nsec(st_cache);
 
     return result;
 }
@@ -212,11 +213,11 @@ post_op_attr get_post_buf(backend_statstruct buf, struct svc_req * req)
     }
 
     result.post_op_attr_u.attributes.atime.seconds = buf.st_atime;
-    result.post_op_attr_u.attributes.atime.nseconds = 0;
+    result.post_op_attr_u.attributes.atime.nseconds = backend_atime_nsec(buf);
     result.post_op_attr_u.attributes.mtime.seconds = buf.st_mtime;
-    result.post_op_attr_u.attributes.mtime.nseconds = 0;
+    result.post_op_attr_u.attributes.mtime.nseconds = backend_mtime_nsec(buf);
     result.post_op_attr_u.attributes.ctime.seconds = buf.st_ctime;
-    result.post_op_attr_u.attributes.ctime.nseconds = 0;
+    result.post_op_attr_u.attributes.ctime.nseconds = backend_ctime_nsec(buf);
 
     return result;
 }
@@ -278,52 +279,119 @@ post_op_attr get_post_cached(struct svc_req * req)
     return get_post_buf(st_cache, req);
 }
 
-/*
- * setting of time, races with local filesystem
- *
- * there is no futimes() function in POSIX or Linux
- */
-static nfsstat3 set_time(const char *path, backend_statstruct buf, sattr3 new)
+/* Validate before any create, truncate, or ownership change. */
+static int valid_time(time_how how, const nfstime3 *value)
 {
-    time_t new_atime, new_mtime;
-    struct timeval stamps[2];
+    if (how == DONT_CHANGE || how == SET_TO_SERVER_TIME)
+        return TRUE;
+    if (how != SET_TO_CLIENT_TIME || value->nseconds >= 1000000000)
+        return FALSE;
+    return (uint64)(time_t)value->seconds == value->seconds;
+}
+
+static nfsstat3 check_time(sattr3 attr)
+{
+    if (!valid_time(attr.atime.set_it, &attr.atime.set_atime_u.atime) ||
+        !valid_time(attr.mtime.set_it, &attr.mtime.set_mtime_u.mtime))
+        return NFS3ERR_INVAL;
+    return NFS3_OK;
+}
+
+/* Platform timestamp operations, without following a symlink target. */
+static nfsstat3 apply_time(const char *path, int fd,
+                           const struct timespec stamps[2], mode_t mode)
+{
     int res;
 
-    /* set atime and mtime */
-    if (new.atime.set_it != DONT_CHANGE || new.mtime.set_it != DONT_CHANGE) {
-
-        /* compute atime to set */
-        if (new.atime.set_it == SET_TO_SERVER_TIME)
-            new_atime = time(NULL);
-        else if (new.atime.set_it == SET_TO_CLIENT_TIME)
-            new_atime = new.atime.set_atime_u.atime.seconds;
-        else			       /* DONT_CHANGE */
-            new_atime = buf.st_atime;
-
-        /* compute mtime to set */
-        if (new.mtime.set_it == SET_TO_SERVER_TIME)
-            new_mtime = time(NULL);
-        else if (new.mtime.set_it == SET_TO_CLIENT_TIME)
-            new_mtime = new.mtime.set_mtime_u.mtime.seconds;
-        else			       /* DONT_CHANGE */
-            new_mtime = buf.st_mtime;
-
-        stamps[0].tv_sec = new_atime;
-        stamps[0].tv_usec = 0;
-        stamps[1].tv_sec = new_mtime;
-        stamps[1].tv_usec = 0;
-
-#if HAVE_LUTIMES
-        res = backend_lutimes(path, stamps);
+    (void)fd;
+    (void)mode;
+#ifdef WIN32
+    res = win_set_times(path, fd, stamps);
+#elif HAVE_FUTIMENS && HAVE_UTIMENSAT
+    if (fd >= 0)
+        res = futimens(fd, stamps);
+    else
+        res = utimensat(AT_FDCWD, path, stamps, AT_SYMLINK_NOFOLLOW);
 #else
-        res = backend_utimes(path, stamps);
-#endif
+    struct timeval legacy[2];
+    int i;
 
-        if (res == -1)
-            return setattr_err();
+    for (i = 0; i < 2; i++) {
+        legacy[i].tv_sec = stamps[i].tv_sec;
+        legacy[i].tv_usec = stamps[i].tv_nsec / 1000;
     }
-
+#if HAVE_FUTIMES
+    if (fd >= 0)
+        res = futimes(fd, legacy);
+    else
+#endif
+#if HAVE_LUTIMES
+        res = backend_lutimes(path, legacy);
+#else
+    {
+        if (S_ISLNK(mode))
+            return NFS3ERR_NOTSUPP;
+        res = backend_utimes(path, legacy);
+    }
+#endif
+#endif
+    if (res == -1)
+        return setattr_err();
     return NFS3_OK;
+}
+
+/* Use the open object where possible and preserve untouched timestamps. */
+static nfsstat3 set_time(const char *path, int fd, backend_statstruct buf,
+                         sattr3 attr)
+{
+    struct timespec stamps[2];
+    time_how how[2] = {attr.atime.set_it, attr.mtime.set_it};
+    const nfstime3 *value[2] = {&attr.atime.set_atime_u.atime,
+                                &attr.mtime.set_mtime_u.mtime
+                               };
+    time_t now = time(NULL);
+    int i;
+
+    if (how[0] == DONT_CHANGE && how[1] == DONT_CHANGE)
+        return NFS3_OK;
+
+    stamps[0].tv_sec = buf.st_atime;
+    stamps[0].tv_nsec = backend_atime_nsec(buf);
+    stamps[1].tv_sec = buf.st_mtime;
+    stamps[1].tv_nsec = backend_mtime_nsec(buf);
+    for (i = 0; i < 2; i++) {
+        if (how[i] == SET_TO_CLIENT_TIME) {
+            stamps[i].tv_sec = value[i]->seconds;
+            stamps[i].tv_nsec = value[i]->nseconds;
+        } else if (how[i] == SET_TO_SERVER_TIME) {
+            stamps[i].tv_sec = now;
+            stamps[i].tv_nsec = 0;
+        }
+#if HAVE_FUTIMENS && HAVE_UTIMENSAT && !defined(WIN32)
+        if (how[i] == DONT_CHANGE)
+            stamps[i].tv_nsec = UTIME_OMIT;
+        else if (how[i] == SET_TO_SERVER_TIME)
+            stamps[i].tv_nsec = UTIME_NOW;
+#endif
+    }
+    return apply_time(path, fd, stamps, buf.st_mode);
+}
+
+/* Refresh metadata before applying times, including after a truncate. */
+nfsstat3 set_object_time(const char *path, int fd, sattr3 attr)
+{
+    backend_statstruct buf;
+    nfsstat3 status = check_time(attr);
+    int res;
+
+    if (status != NFS3_OK)
+        return status;
+    if (attr.atime.set_it == DONT_CHANGE && attr.mtime.set_it == DONT_CHANGE)
+        return NFS3_OK;
+    res = fd >= 0 ? backend_fstat(fd, &buf) : backend_lstat(path, &buf);
+    if (res == -1)
+        return setattr_err();
+    return set_time(path, fd, buf, attr);
 }
 
 /*
@@ -378,7 +446,7 @@ static nfsstat3 set_attr_unsafe(const char *path, nfs_fh3 nfh, sattr3 new)
             return setattr_err();
     }
 
-    return set_time(path, buf, new);
+    return set_object_time(path, -1, new);
 }
 
 /*
@@ -391,7 +459,10 @@ nfsstat3 set_attr(const char *path, nfs_fh3 nfh, sattr3 new)
     uid_t new_uid;
     gid_t new_gid;
     backend_statstruct buf;
+    nfsstat3 status = check_time(new);
 
+    if (status != NFS3_OK)
+        return status;
     res = backend_lstat(path, &buf);
     if (res != 0)
         return NFS3ERR_STALE;
@@ -474,14 +545,16 @@ nfsstat3 set_attr(const char *path, nfs_fh3 nfh, sattr3 new)
         }
     }
 
+    status = set_object_time(path, fd, new);
     res = backend_close(fd);
+    if (status != NFS3_OK)
+        return status;
     if (res == -1) {
         /* error on close probably means attributes didn't make it */
         return NFS3ERR_IO;
     }
 
-    /* finally, set times */
-    return set_time(path, buf, new);
+    return NFS3_OK;
 }
 
 /*
@@ -498,21 +571,18 @@ mode_t create_mode(sattr3 new)
 }
 
 /*
- * check whether an sattr3 is settable atomically on a create op
+ * validate creation attributes; timestamps are applied after creation
  */
 nfsstat3 atomic_attr(sattr3 attr)
 {
-    uid_t used_uid = mangle_uid(attr.uid.set_uid3_u.uid);
-    gid_t used_gid = mangle_gid(attr.gid.set_gid3_u.gid);
-
-    if ((attr.uid.set_it == TRUE && used_uid != backend_geteuid()) ||
-        (attr.gid.set_it == TRUE && used_gid != backend_getegid()) ||
-        (attr.size.set_it == TRUE && attr.size.set_size3_u.size != 0) ||
-        attr.atime.set_it == SET_TO_CLIENT_TIME ||
-        attr.mtime.set_it == SET_TO_CLIENT_TIME)
+    if ((attr.uid.set_it == TRUE &&
+         (uid_t)mangle_uid(attr.uid.set_uid3_u.uid) != backend_geteuid()) ||
+        (attr.gid.set_it == TRUE &&
+         (gid_t)mangle_gid(attr.gid.set_gid3_u.gid) != backend_getegid()) ||
+        (attr.size.set_it == TRUE && attr.size.set_size3_u.size != 0))
         return NFS3ERR_INVAL;
     else
-        return NFS3_OK;
+        return check_time(attr);
 }
 
 /*
